@@ -562,6 +562,7 @@ ENDPOINT_RULES: list[tuple[str, str, str, str]] = [
     # 30 Nov 2026 (owner): alur gaji Draf → Diajukan (HR, Penggajian › Ubah) → Dicek (Accounting) → Final (pemilik)
     # → Dibayar. "check" adalah kata baca (Lihat) — tanpa aturan ini Cek gaji lolos dengan centang Lihat saja.
     ("POST", r"/api/rahaza/payroll-runs/[^/]+/submit", "hr_payroll", "edit"),
+    ("POST", r"/api/rahaza/payroll-runs/[^/]+/payslips/[^/]+/checked", "hr_payroll", "edit"),
     ("POST", r"/api/rahaza/payroll-runs/[^/]+/check", "hr_payroll_check", "approve"),
     ("POST", r"/api/rahaza/payroll-runs/[^/]+/return", "hr_payroll_check", "approve"),
     ("POST", r"/api/rahaza/payroll-runs/[^/]+/finalize", "hr_payroll_final", "approve"),

@@ -4133,6 +4133,10 @@
    "/api/rahaza"
   ],
   [
+   "POST",
+   "/api/rahaza/attendance/bulk"
+  ],
+  [
    "GET",
    "/api/rahaza/employees"
   ],
@@ -4210,6 +4214,14 @@
   ],
   [
    "GET",
+   "/api/rahaza/payroll-runs/x/check"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-runs/x/check"
+  ],
+  [
+   "GET",
    "/api/rahaza/payroll-runs/x/export"
   ],
   [
@@ -4229,6 +4241,10 @@
    "/api/rahaza/payroll-runs/x/payslips/x/adjust"
   ],
   [
+   "POST",
+   "/api/rahaza/payroll-runs/x/payslips/x/checked"
+  ],
+  [
    "GET",
    "/api/rahaza/payroll-runs/x/pdf"
   ],
@@ -4239,6 +4255,18 @@
   [
    "POST",
    "/api/rahaza/payroll-runs/x/retry-post"
+  ],
+  [
+   "GET",
+   "/api/rahaza/payroll-runs/x/return"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-runs/x/return"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-runs/x/submit"
   ],
   [
    "POST",

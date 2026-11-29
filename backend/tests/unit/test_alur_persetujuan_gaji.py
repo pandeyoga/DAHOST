@@ -321,3 +321,20 @@ def test_migrasi_pratinjau_tidak_menulis():
     before = len(db.role_permissions.docs)
     out = run(mig.run(db, apply=False))
     assert out["centang_baru"] == 1 and len(db.role_permissions.docs) == before
+
+
+# ── tanda "sudah dicek" per staf (HR, sebelum Accounting mengecek) ─────────────────────────────────────
+def test_tandai_slip_dicek(env, monkeypatch):
+    import routes.rahaza_payroll_payslips as slips_mod
+    monkeypatch.setattr(slips_mod, "get_db", lambda: env.db)
+    _run_doc(env.db)
+    out = run(slips_mod.mark_payslip_checked("r1", "s1", FakeRequest({"dicek": True})))
+    slip = env.db.rahaza_payslips.docs[0]
+    assert out["dicek"] is True and slip["dicek"] is True and slip["dicek_oleh"] == "u-hr" and slip["dicek_pada"]
+    run(slips_mod.mark_payslip_checked("r1", "s1", FakeRequest({"dicek": False})))
+    assert slip["dicek"] is False and slip["dicek_oleh"] is None
+    env.db.rahaza_payroll_runs.docs[0]["status"] = "checked"
+    e = _err(slips_mod.mark_payslip_checked("r1", "s1", FakeRequest({"dicek": True})))
+    assert e.status_code == 400
+    assert _err(slips_mod.mark_payslip_checked("r1", "lain", FakeRequest({"dicek": True}))).status_code == 404
+    assert mc.request_key("POST", "/api/rahaza/payroll-runs/r1/payslips/s1/checked") == "mod.hr_payroll.edit"

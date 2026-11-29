@@ -716,6 +716,32 @@ def _num_or_400(raw, field: str) -> float:
         raise HTTPException(400, f"{field} harus berupa angka.")
 
 
+@router.post("/payroll-runs/{run_id}/payslips/{slip_id}/checked")
+async def mark_payslip_checked(run_id: str, slip_id: str, request: Request):
+    """30 Nov 2026 (owner: gaji tiap staf dicek rinci saat proses gaji): HR menandai slip satu staf sudah diperiksa.
+    Hanya penanda kerja (tidak mengubah angka); bisa diubah selama Draf/Diajukan. Body: { dicek: bool }."""
+    user = await _require_hr(request)
+    db = get_db()
+    run = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0, "id": 1, "status": 1})
+    if not run:
+        raise HTTPException(404, "Proses gaji tidak ditemukan.")
+    slip = await db.rahaza_payslips.find_one({"id": slip_id, "run_id": run_id}, {"_id": 0, "id": 1})
+    if not slip:
+        raise HTTPException(404, "Slip tidak ada di proses gaji ini.")
+    if run.get("status") not in ("draft", "submitted"):
+        raise HTTPException(400, "Tanda sudah dicek hanya bisa diubah sebelum gaji dicek Accounting.")
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    dicek = bool((body or {}).get("dicek", True))
+    now = datetime.now(timezone.utc).isoformat()
+    st = {"dicek": dicek, "dicek_oleh": user["id"] if dicek else None,
+          "dicek_oleh_nama": user.get("name", "") if dicek else None, "dicek_pada": now if dicek else None}
+    await db.rahaza_payslips.update_one({"id": slip_id}, {"$set": st})
+    return {"id": slip_id, **st}
+
+
 @router.post("/payroll-runs/{run_id}/payslips/{slip_id}/adjust")
 async def adjust_payslip(run_id: str, slip_id: str, request: Request):
     """Set penyesuaian manual pada satu payslip (lihat blok K34 di atas).
