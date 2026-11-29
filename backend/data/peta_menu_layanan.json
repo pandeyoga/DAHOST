@@ -4273,6 +4273,10 @@
    "/api/rahaza/payroll-settings/pph21"
   ],
   [
+   "GET",
+   "/api/rahaza/payroll-settings/work-calendar"
+  ],
+  [
    "PUT",
    "/api/rahaza/payroll-settings/work-calendar"
   ],

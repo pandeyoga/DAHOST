@@ -41,7 +41,11 @@ log = logging.getLogger(__name__)
 # ═══════════════════════════════════════════════════════════════════════════════
 VALID_SCHEMES = ["pcs", "hourly", "weekly", "monthly"]
 VALID_PERIOD_TYPES = ["weekly", "monthly"]
-VALID_RUN_STATUS = ["draft", "finalized", "cancelled"]
+# 30 Nov 2026 (owner): Draf → Diajukan (HR) → Dicek (Accounting) → Final (pemilik) → (Dibatalkan, K34).
+VALID_RUN_STATUS = ["draft", "submitted", "checked", "finalized", "cancelled"]
+RUN_BELUM_FINAL = ("draft", "submitted", "checked")
+LABEL_STATUS_RUN = {"draft": "Draf", "submitted": "Diajukan", "checked": "Dicek Accounting", "finalized": "Final",
+                    "cancelled": "Dibatalkan"}
 
 # Jenis perhitungan tunjangan yang BENAR-BENAR didukung mesin hitung.
 # FASE 15: dulu `calc_type` apa pun diterima HTTP 200 lalu diam-diam dihitung
@@ -752,7 +756,7 @@ async def _attendance_corrections(db, profile: dict, emp: dict, pf: date, run_id
             {"employee_id": emp_id, "run_id": {"$ne": run_id},
              "corrections": {"$elemMatch": {"source_slip_id": s.get("id")}}}, {"_id": 0, "run_id": 1}).to_list(20)
         if claims and await db.rahaza_payroll_runs.count_documents(
-                {"id": {"$in": [c.get("run_id") for c in claims]}, "status": "draft"}):
+                {"id": {"$in": [c.get("run_id") for c in claims]}, "status": {"$in": list(RUN_BELUM_FINAL)}}):
             continue
         spf, spt = _to_date(str(s["period_from"])[:10]), _to_date(str(s["period_to"])[:10])
         ctx = await _employee_period_context(db, emp_id, spf, spt, emp, cal)
@@ -1470,22 +1474,26 @@ def carry_manual_adjustments(old: dict, new: dict) -> dict:
 SOD_OVERRIDE_ROLES = ("superadmin", "admin", "owner")
 
 
-def check_segregation(run: dict, user: dict, action: str, reason: str | None) -> dict | None:
+def check_segregation(run: dict, user: dict, action: str, reason: str | None,
+                      oleh: tuple = ("created_by",)) -> dict | None:
     """K25 (Tahap 2): finalisasi & pembayaran gaji oleh orang LAIN dari pembuat run. Admin/owner boleh
-    mengecualikan dengan alasan (dicatat). Return catatan pengecualian atau None; melempar 403 bila ditolak."""
-    creator = run.get("created_by")
-    if not creator or creator != user.get("id"):
+    mengecualikan dengan alasan (dicatat). Return catatan pengecualian atau None; melempar 403 bila ditolak.
+    30 Nov 2026: `oleh` = kolom pelaku yang tidak boleh sama (Cek gaji: pembuat DAN pengaju)."""
+    uid = user.get("id")
+    if not uid or not any(run.get(f) == uid for f in oleh):
         return None
+    asal = "membuat" if run.get("created_by") == uid else "mengajukan"
     role = (user.get("role") or "").lower()
-    what = "memfinalisasi" if action == "finalize" else "membayar"
+    what = {"finalize": "memfinalisasi", "check": "memeriksa"}.get(action, "membayar")
     if role in SOD_OVERRIDE_ROLES and (reason or "").strip():
         return {"action": action, "by": user.get("id"), "by_name": user.get("name", ""), "role": role,
                 "reason": reason.strip(), "at": _now()}
     if role in SOD_OVERRIDE_ROLES:
-        raise HTTPException(403, (f"Pemisahan tugas: Anda membuat run ini, jadi tidak boleh {what}nya sendiri. "
+        raise HTTPException(403, (f"Pemisahan tugas: Anda {asal} proses gaji ini, jadi tidak boleh {what}nya sendiri. "
                                   "Sebagai admin/owner Anda boleh mengecualikan dengan mengisi alasan."))
-    raise HTTPException(403, (f"Pemisahan tugas: run ini dibuat oleh Anda — {what} harus dilakukan pengguna lain "
-                              "(HR/manajer lain, atau admin/owner dengan alasan)."))
+    pasif = "buat" if asal == "membuat" else "ajukan"
+    raise HTTPException(403, (f"Pemisahan tugas: proses gaji ini Anda {pasif} sendiri — {what} harus dilakukan "
+                              "pengguna lain (atau admin/owner dengan alasan)."))
 
 
 async def apply_correction_trail(db, payslips: list, *, revert: bool = False) -> int:

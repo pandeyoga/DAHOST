@@ -387,6 +387,11 @@ MODULES: list[dict] = [
     _m("hr", "hr_payroll_rules", "Aturan Kehadiran & Potongan Gaji", [],
        ["/api/rahaza/payroll-attendance-rules"], ("view", "edit"),
        {"view": ["hr.payroll_rules.view"], "manage": ["hr.payroll_rules.manage"]}),
+    # 30 Nov 2026 (owner: gaji diajukan HR, dicek Accounting, disetujui pemilik, lalu dibayar Keuangan). Dua langkah
+    # persetujuan gaji = dua kotak centang sendiri. Katalog hanya mengenal enam aksi (Lihat…Unduh), jadi tiap langkah
+    # menjadi modul satu-aksi "Setujui" tanpa menu; layanannya hanya lewat ENDPOINT_RULES (tidak ikut terbuka otomatis).
+    _m("finance", "hr_payroll_check", "Pemeriksaan Gaji oleh Accounting", [], (), ("approve",)),
+    _m("hr", "hr_payroll_final", "Persetujuan Final Gaji (Pemilik)", [], (), ("approve",)),
     # Pintu menu lintas-portal: modul tanpa path API (API-nya dijaga modul pemilik di portal lain).
     _m("finance", "fin_settlement", "Penyelesaian Perjalanan Dinas (menu Keuangan)", ["fin-settlement-queue"], (),
        _VAE, {"view": ["fin.expense.view"], "approve": ["finance.approve"]}),
@@ -554,8 +559,16 @@ ENDPOINT_RULES: list[tuple[str, str, str, str]] = [
     # terbaca "Lihat" karena kata "resolve" — cukup centang Lihat untuk memutus uang. Sama dengan jurnal tagihan CMT.
     ("POST", r"/api/dewi/maklon/finance/cmt-payments/[^/]+/resolve-variance", "mak_billing", "approve"),
     ("POST", r"/api/finance/bank-transfers/[^/]+/void", "fin_pencairan", "approve"),
-    # Bayar gaji/BPJS/PPh21 = keputusan penggajian ("Setujui"), bukan "Tambah".
-    ("POST", r"/api/rahaza/payroll-runs/[^/]+/pay(-bpjs|-pph21)?", "hr_payroll", "approve"),
+    # 30 Nov 2026 (owner): alur gaji Draf → Diajukan (HR, Penggajian › Ubah) → Dicek (Accounting) → Final (pemilik)
+    # → Dibayar. "check" adalah kata baca (Lihat) — tanpa aturan ini Cek gaji lolos dengan centang Lihat saja.
+    ("POST", r"/api/rahaza/payroll-runs/[^/]+/submit", "hr_payroll", "edit"),
+    ("POST", r"/api/rahaza/payroll-runs/[^/]+/check", "hr_payroll_check", "approve"),
+    ("POST", r"/api/rahaza/payroll-runs/[^/]+/return", "hr_payroll_check", "approve"),
+    ("POST", r"/api/rahaza/payroll-runs/[^/]+/finalize", "hr_payroll_final", "approve"),
+    # Bayar gaji/BPJS/PPh21 (dan batal bayarnya) = uang keluar → Keuangan › Pembayaran & Pencairan Uang (K25;
+    # keputusan 30 Nov: dulu centang Setujui Penggajian milik HR).
+    ("POST", r"/api/rahaza/payroll-runs/[^/]+/pay(-bpjs|-pph21)?", "fin_pencairan", "approve"),
+    ("POST", r"/api/rahaza/payroll-runs/[^/]+/void-(payment|obligation-payment)", "fin_pencairan", "approve"),
     # Batal jurnal = keputusan pembukuan; perbaikan massal kopling BOM = operasi perbaikan data.
     ("POST", r"/api/rahaza/journals/[^/]+/void", "fin_journal", "approve"),
     # 25 Nov 2026 (Paket 1 audit keuangan): posting ulang dokumen yang belum masuk jurnal = pembukuan.
@@ -784,6 +797,8 @@ MODUL_SETARA: tuple[tuple[str, str], ...] = (
     # Centang modul mana pun berlaku untuk layanan keduanya.
     (r"/api/marketing/cycle(/.*)?", "mkt_targets"),
     (r"/api/marketing/(targets|budget)(/.*)?", "mgmt_marketing_cycle"),
+    # 30 Nov 2026: "Kembalikan dengan alasan" dipakai Accounting (Diajukan → Draf) dan pemilik (Dicek → Diajukan).
+    (r"/api/rahaza/payroll-runs/[^/]+/return", "hr_payroll_final"),
 )
 _MODUL_SETARA_RX = [(re.compile(p + r"/?"), MODULE_BY_ID[mid]) for p, mid in MODUL_SETARA]
 

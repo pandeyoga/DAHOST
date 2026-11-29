@@ -357,7 +357,7 @@ class TestKasbonSatuRun:
         _seed_kasbon(db, "finalized")
         db.dewi_kasbon_requests.docs[0]["repayments"] = [
             {"method": "payroll_deduction", "period": "2026-10", "run_id": "r1", "run_number": "PR-1", "amount": 500_000}]
-        db.rahaza_payroll_runs.docs.append({"id": "r2", "run_number": "PR-2", "status": "draft",
+        db.rahaza_payroll_runs.docs.append({"id": "r2", "run_number": "PR-2", "status": "checked",
                                             "period_from": "2026-10-08", "period_to": "2026-10-14"})
         db.rahaza_payslips.docs.append({"id": "s2", "run_id": "r2", "employee_id": "emp-a", "period_from": "2026-10-08",
                                         "gross_pay": 1000.0, "deductions_total": 500_000.0, "net_pay": 0.0,
@@ -369,11 +369,12 @@ class TestKasbonSatuRun:
         async def must_not_post(*a, **k):  # pragma: no cover - tidak boleh sampai ke jurnal
             raise AssertionError("jurnal tidak boleh diposting")
         monkeypatch.setattr(runs, "_require_hr", hr_gate)
+        monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: hr_gate(request))
         monkeypatch.setattr(runs, "post_payroll_run", must_not_post)
         with pytest.raises(HTTPException) as ei:
             run(runs.finalize_run("r2", FakeRequest()))
         assert ei.value.status_code == 409 and "KSB-1" in ei.value.detail and "PR-1" in ei.value.detail
-        assert db.rahaza_payroll_runs.docs[1]["status"] == "draft"
+        assert db.rahaza_payroll_runs.docs[1]["status"] == "checked"
 
 
 # ── Butir 5: cuti tanpa gaji lintas periode ──────────────────────────────────
@@ -422,6 +423,7 @@ class TestBatalBayarGaji:
         async def hr_gate(request):
             return dict(HR)
         monkeypatch.setattr(runs, "_require_hr", hr_gate)
+        monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: hr_gate(request))  # 30 Nov 2026: centang langkah alur gaji diuji di test_alur_persetujuan_gaji
 
     def test_periode_tutup_status_tetap_dibayar(self, db):
         self._seed(db, "closed")
@@ -440,7 +442,7 @@ class TestBatalBayarGaji:
 # ── Butir 7: kabar slip gaji ─────────────────────────────────────────────────
 class TestKabarSlipGaji:
     def test_nominal_nyata_dan_tautan_slip(self, db, monkeypatch):
-        db.rahaza_payroll_runs.docs = [{"id": "r1", "run_number": "PR-1", "status": "draft",
+        db.rahaza_payroll_runs.docs = [{"id": "r1", "run_number": "PR-1", "status": "checked",
                                         "period_from": "2026-10-01", "period_to": "2026-10-31"}]
         db.rahaza_payslips.docs = [{"id": "slip-ani", "run_id": "r1", "employee_id": "emp-a", "gross_pay": 4_250_000.0,
                                     "deductions_total": 0.0, "net_pay": 4_250_000.0, "deductions": []}]
@@ -456,6 +458,7 @@ class TestKabarSlipGaji:
             sent.append(kw)
         import routes.rahaza_notifications as notif
         monkeypatch.setattr(runs, "_require_hr", hr_gate)
+        monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: hr_gate(request))
         monkeypatch.setattr(runs, "post_payroll_run", ok_post)
         monkeypatch.setattr(notif, "publish_notification", capture)
         run(runs.finalize_run("r1", FakeRequest()))

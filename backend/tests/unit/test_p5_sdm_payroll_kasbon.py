@@ -131,6 +131,7 @@ def env(monkeypatch):
         return f"PR-UJI-{counter['n']:03d}"
 
     monkeypatch.setattr(runs, "_require_hr", hr_gate)
+    monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: hr_gate(request))  # 30 Nov 2026: centang langkah alur gaji diuji di test_alur_persetujuan_gaji
     monkeypatch.setattr(runs, "_compute_payslip_for_employee", fake_compute)
     monkeypatch.setattr(runs, "_generate_run_number", fake_runno)
     return types.SimpleNamespace(db=db, jes=jes, fake_je=fake_je)
@@ -198,7 +199,8 @@ class TestKaryawanNonaktif:
 
 # ── Butir 3 ─────────────────────────────────────────────────────────────────────
 def _seed_run_with_kasbon(db):
-    db.rahaza_payroll_runs.docs.append({"id": "r1", "run_number": "PR-1", "status": "draft",
+    # 30 Nov 2026: final hanya dari Dicek Accounting (alur gaji baru).
+    db.rahaza_payroll_runs.docs.append({"id": "r1", "run_number": "PR-1", "status": "checked",
                                         "period_from": "2026-12-01", "period_to": "2026-12-31"})
     db.rahaza_payslips.docs.append({"run_id": "r1", "employee_id": "emp-a", "gross_pay": 2000.0, "deductions_total": 500.0,
                                     "net_pay": 1500.0, "deductions": [{"type": "kasbon", "kasbon_id": "k1", "amount": 500}]})
@@ -215,8 +217,8 @@ class TestFinalisasiGagalPosting:
             return {"ok": False, "error": "Tanggal jurnal 2026-12-31 terlalu jauh di masa depan."}
         monkeypatch.setattr(runs, "post_payroll_run", fail_post)
         e = _err(runs.finalize_run("r1", FakeRequest()))
-        assert e.status_code == 400 and "DRAFT" in e.detail and "terlalu jauh" in e.detail
-        assert env.db.rahaza_payroll_runs.docs[0]["status"] == "draft"
+        assert e.status_code == 400 and "Dicek Accounting" in e.detail and "terlalu jauh" in e.detail
+        assert env.db.rahaza_payroll_runs.docs[0]["status"] == "checked"
         k = env.db.dewi_kasbon_requests.docs[0]
         assert k["status"] == "disbursed" and k["outstanding_balance"] == 500.0 and k["repayments"] == []
 

@@ -130,6 +130,7 @@ def env(monkeypatch, db):
         monkeypatch.setattr(mod, "_require_hr", gate)
     monkeypatch.setattr(runs, "post_payroll_run", ok_post)
     monkeypatch.setattr(runs, "require_auth", gate)
+    monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: gate(request))  # 30 Nov 2026: centang langkah alur gaji diuji di test_alur_persetujuan_gaji
     monkeypatch.setattr(auth, "require_auth", gate)
     monkeypatch.setattr(inbox, "get_db", lambda: db)
     monkeypatch.setattr(inbox, "log_activity", noop)
@@ -484,8 +485,8 @@ class TestSatuSumberGaji:
 
 
 # ═══ 9. Pemisahan tugas ════════════════════════════════════════════════════════
-def _draft(db, created_by="u-hr", net=2_000_000):
-    db.rahaza_payroll_runs.docs.append({"id": "r1", "run_number": "PR-1", "status": "draft", "created_by": created_by,
+def _draft(db, created_by="u-hr", net=2_000_000, status="draft"):
+    db.rahaza_payroll_runs.docs.append({"id": "r1", "run_number": "PR-1", "status": status, "created_by": created_by,
                                         "period_from": OCT[0], "period_to": OCT[1]})
     db.rahaza_payslips.docs.append({"id": "s1", "run_id": "r1", "employee_id": "emp-a", "employee_name": "Ani",
                                     "period_from": OCT[0], "period_to": OCT[1], "gross_pay": 2_000_000,
@@ -494,14 +495,14 @@ def _draft(db, created_by="u-hr", net=2_000_000):
 
 class TestPemisahanTugas:
     def test_pembuat_tidak_boleh_finalisasi(self, env):
-        _draft(env.db)
+        _draft(env.db, status="checked")   # 30 Nov 2026: final hanya dari Dicek Accounting
         e = _err(runs.finalize_run("r1", FakeRequest()))
         assert e.status_code == 403 and "Pemisahan tugas" in e.detail
         env.actor["user"] = dict(HR2)
         assert run(runs.finalize_run("r1", FakeRequest()))["status"] == "finalized"
 
     def test_admin_boleh_dengan_alasan(self, env):
-        _draft(env.db, created_by="u-adm")
+        _draft(env.db, created_by="u-adm", status="checked")
         env.actor["user"] = dict(ADMIN)
         assert "alasan" in _err(runs.finalize_run("r1", FakeRequest())).detail
         out = run(runs.finalize_run("r1", FakeRequest({"override_reason": "HR lain cuti"})))
@@ -544,10 +545,10 @@ class TestSemuaSkema:
 # ═══ 12. Gaji bersih minus ═════════════════════════════════════════════════════
 class TestGajiMinus:
     def test_finalisasi_diblokir_dengan_nama(self, env):
-        _draft(env.db, created_by="u-lain", net=-5_000)
+        _draft(env.db, created_by="u-lain", net=-5_000, status="checked")
         e = _err(runs.finalize_run("r1", FakeRequest()))
         assert e.status_code == 400 and "Ani" in e.detail and "minus" in e.detail
-        assert env.db.rahaza_payroll_runs.docs[0]["status"] == "draft"
+        assert env.db.rahaza_payroll_runs.docs[0]["status"] == "checked"
 
     def test_mesin_hitung_memberi_peringatan(self, db):
         # 30 Nov 2026: potongan terlambat kini dibatasi satu gaji harian; gaji minus dibuat lewat aturan kehadiran
