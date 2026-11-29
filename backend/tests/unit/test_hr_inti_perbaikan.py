@@ -826,7 +826,12 @@ class TestKuotaCuti:
         assert run(le.approve_leave_request(db, "lv1", dict(HR)))["final"]                # saldo habis tetap dibayar
         assert db.rahaza_leave_balances.docs[0]["used"] == 14
         self._lv(db, "lt-sk", "2026-11-09", lid="lv2")
-        assert "Sisa cuti tidak cukup" in _err(le.approve_leave_request(db, "lv2", dict(HR))).detail
+        # 30 Nov 2026 (P3): sakit tanpa surat diusulkan TIDAK dibayar (baris "sakit tanpa surat" aturan kehadiran);
+        # bila HR tetap memilih DIBAYAR, jatahnya dipakai dan saldo habis ditolak seperti dulu.
+        lt_sakit = next(t for t in db.rahaza_leave_types.docs if t.get("id") == "lt-sk")
+        assert le.suggest_pay_decision(db.rahaza_leave_requests.docs[-1], lt_sakit)["decision"] == "unpaid"
+        assert "Sisa cuti tidak cukup" in _err(le.approve_leave_request(db, "lv2", dict(HR),
+                                                                        pay_decision="paid")).detail
 
     def test_alokasi_ulang_tidak_menghapus_pemakaian(self, db, monkeypatch):
         as_user(monkeypatch, HR)

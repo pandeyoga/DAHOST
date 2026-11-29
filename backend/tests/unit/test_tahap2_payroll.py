@@ -275,7 +275,8 @@ class TestBonusKehadiran:
         db.rahaza_attendance_events.docs += [_ev("2026-10-05", "alpa"), _ev("2026-10-06", "izin")]
         db.rahaza_attendance_events.docs[0]["late_minutes"] = 20
         s = _slip(db)
-        assert self._bonus(s)["forfeit_reasons"] == ["1 hari izin/sakit tanpa surat"]      # alpa ≤ 1 dibolehkan
+        # 30 Nov 2026: alasan per baris aturan kehadiran (izin tanpa pengajuan = baris "izin tanpa bukti")
+        assert self._bonus(s)["forfeit_reasons"] == ["1 hari izin tanpa bukti"]             # alpa ≤ 1 dibolehkan
         db.rahaza_attendance_events.docs[1]["late_minutes"] = 15                             # total 35 menit
         assert "terlambat 35 menit (batas 30)" in self._bonus(_slip(db))["forfeit_reasons"]
 
@@ -549,11 +550,14 @@ class TestGajiMinus:
         assert env.db.rahaza_payroll_runs.docs[0]["status"] == "draft"
 
     def test_mesin_hitung_memberi_peringatan(self, db):
+        # 30 Nov 2026: potongan terlambat kini dibatasi satu gaji harian; gaji minus dibuat lewat aturan kehadiran
+        # "alpa = potong Rp tetap" yang melebihi gaji (aturan bisa diatur HR).
+        from core import aturan_kehadiran_simpan as simpan_aturan
         db.dewi_kasbon_requests.docs = []
         db.da_payroll_allowances.docs = []
-        db.rahaza_payroll_settings.docs = [{"key": "late_penalty", "enabled": True, "mode": "per_minute",
-                                            "amount_per_minute": 1_000_000}]
-        db.rahaza_attendance_events.docs = [_ev("2026-10-05", late_minutes=10)]
+        run(simpan_aturan.simpan_versi(db, "umum", {"kejadian": {"alpa": {"potong": "rp", "rp": 5_000_000}}}, None,
+                                       {"id": "u-hr"}))
+        db.rahaza_attendance_events.docs = [_ev("2026-10-05", "alpa")]
         s = _slip(db, prof=_prof(base_rate=1_000_000))
         assert s["net_pay"] < 0 and any(w["type"] == "negative_net" for w in s["warnings"])
 
@@ -595,7 +599,8 @@ class TestKunciAbsensi:
         # Run Okt final memotong alpa 5 Okt; HR lalu mengoreksi 5 Okt menjadi hadir → Nov mengembalikan 100.000
         db.rahaza_attendance_events.docs = [_ev("2026-10-05", "alpa")]
         okt = _slip(db)
-        assert okt["attendance_snapshot"] == {"2026-10-05": {"ded": 1.0, "ot": 0.0}}
+        # 30 Nov 2026: jejak menyimpan juga potongan Rp hari itu (koreksi memakai versi aturan slip asal)
+        assert okt["attendance_snapshot"] == {"2026-10-05": {"ded": 1.0, "ot": 0.0, "rp": 100_000}}
         db.rahaza_payroll_runs.docs = [{"id": "r-okt", "run_number": "PR-OKT", "status": "finalized"}]
         db.rahaza_payslips.docs = [{**okt, "run_id": "r-okt"}]
         db.rahaza_attendance_events.docs = [_ev("2026-10-05", "hadir")]

@@ -71,8 +71,14 @@ def suggest_pay_decision(leave: dict, lt: Optional[dict]) -> dict:
     name = (lt or {}).get("name") or KIND_LABEL[kind]
     if kind == "sakit" and has_doc:
         return {"decision": "paid", "reason": "Sakit dengan surat dokter atau bukti terlampir."}
+    # 30 Nov 2026 (P3, keputusan owner): sakit TANPA surat dokter diperlakukan seperti izin tanpa bukti. Pilihan
+    # "tidak dibayar" memilih baris "tanpa bukti/surat" di aturan kehadiran kelompok staf (yang menentukan potongannya).
+    #     Hanya jenis sakit yang butuh surat dokter (aturan kuota "sakit_bersurat"); izin haid dll. tidak.
+    from utils.leave_types import quota_rule_of
+    if kind == "sakit" and not has_doc and quota_rule_of(lt) == "sakit_bersurat":
+        return {"decision": "unpaid", "reason": "Sakit tanpa surat dokter — potongan mengikuti aturan kehadiran."}
     if kind == "izin" and not has_doc:
-        return {"decision": "unpaid", "reason": "Izin tanpa bukti terlampir dipotong dari gaji."}
+        return {"decision": "unpaid", "reason": "Izin tanpa bukti terlampir — potongan mengikuti aturan kehadiran."}
     if _is_unpaid(lt):
         return {"decision": "unpaid", "reason": f"Jenis '{name}' diatur tidak dibayar."}
     return {"decision": "paid", "reason": f"Jenis '{name}' diatur dibayar."}

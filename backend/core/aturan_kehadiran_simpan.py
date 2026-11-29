@@ -49,13 +49,18 @@ async def _kelompok_ada(db, group_id: str) -> bool:
     return bool(await db[GROUPS].find_one({"id": group_id, "aktif": {"$ne": False}}, {"_id": 0, "id": 1}))
 
 
-async def kelompok_staf(db, employee_id: str) -> str:
-    prof = await db.rahaza_payroll_profiles.find_one({"employee_id": employee_id, "active": True},
-                                                      {"_id": 0, "rule_group_id": 1})
-    gid = (prof or {}).get("rule_group_id")
+async def kelompok_profil(db, profile: Optional[dict]) -> str:
+    """Kelompok aturan dari dokumen Profil Gaji; kosong / kelompok tidak ada atau nonaktif → Umum."""
+    gid = (profile or {}).get("rule_group_id")
     if not gid or not await _kelompok_ada(db, gid):
         return KELOMPOK_UMUM
     return gid
+
+
+async def kelompok_staf(db, employee_id: str) -> str:
+    prof = await db.rahaza_payroll_profiles.find_one({"employee_id": employee_id, "active": True},
+                                                      {"_id": 0, "rule_group_id": 1})
+    return await kelompok_profil(db, prof)
 
 
 async def _versi_terbaru(db, group_id: str, bulan_gaji: str) -> Optional[dict]:

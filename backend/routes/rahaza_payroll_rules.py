@@ -157,7 +157,9 @@ def classify_days(work_days: list[date], events: list[dict], leaves: list[dict],
         if leave_ev is None and not present and alpa_ev is None and not off_ev:
             # Cuti disetujui yang belum punya catatan absen harian (data lama) — aturan yang SAMA.
             lv_doc = next((lv for lv in approved.values() if _leave_covers(lv, d)), None)
-        row = {"kind": "hadir", "weight": 0.0, "status": None, "leave_request_id": None, "no_note": False}
+        # 30 Nov 2026: `half` = kejadian setengah hari (aturan kehadiran memilih baris "setengah hari"/potong ½).
+        row = {"kind": "hadir", "weight": 0.0, "status": None, "leave_request_id": None, "no_note": False,
+               "half": False}
         if leave_ev is not None and not (present and not leave_ev.get("half_day")):
             req = approved.get(leave_ev.get("leave_request_id")) if leave_ev.get("leave_request_id") else None
             kind = norm_status(leave_ev.get("status"))
@@ -170,7 +172,7 @@ def classify_days(work_days: list[date], events: list[dict], leaves: list[dict],
                 paid = leave_is_paid(req, leave_types.get(req.get("leave_type_id")))
             row.update(status=kind, leave_request_id=(req or {}).get("id"),
                        kind="cuti_dibayar" if paid else "tidak_dibayar",
-                       weight=0.0 if paid else (0.5 if half else 1.0),
+                       weight=0.0 if paid else (0.5 if half else 1.0), half=half,
                        no_note=kind in ("izin", "sakit") and not (req or {}).get("attachment_url"))
             if kind == "cuti" and req is None:
                 row["no_note"] = True
@@ -181,12 +183,13 @@ def classify_days(work_days: list[date], events: list[dict], leaves: list[dict],
             half = bool(lv_doc.get("is_half_day") or lv_doc.get("half_day"))
             row.update(status=kind, leave_request_id=lv_doc.get("id"),
                        kind="cuti_dibayar" if paid else "tidak_dibayar",
-                       weight=0.0 if paid else (0.5 if half else 1.0),
+                       weight=0.0 if paid else (0.5 if half else 1.0), half=half,
                        no_note=kind in ("izin", "sakit") and not lv_doc.get("attachment_url"))
         elif present:
             row["status"] = "hadir"
         elif alpa_ev is not None:
-            row.update(status="alpa", kind="alpa", weight=0.5 if alpa_ev.get("half_day") else 1.0)
+            row.update(status="alpa", kind="alpa", weight=0.5 if alpa_ev.get("half_day") else 1.0,
+                       half=bool(alpa_ev.get("half_day")))
         elif off_ev:
             row.update(status="libur", kind="libur")
         elif evs and all(not counts(e) for e in evs):
@@ -444,9 +447,15 @@ async def is_attendance_locked(db, employee_id: str, day) -> bool:
 
 
 # ═══ Koreksi absensi sesudah terkunci → baris penyesuaian run berikutnya ══════
-def snapshot_of(classified: dict, ot_days: list) -> dict:
-    """Jejak per tanggal yang disimpan di slip: bobot potongan + faktor lembur dibayar."""
+def snapshot_of(classified: dict, ot_days: list, potong: dict | None = None) -> dict:
+    """Jejak per tanggal yang disimpan di slip: bobot potongan + faktor lembur dibayar.
+
+    30 Nov 2026 (aturan kehadiran): `potong` = {tanggal: potongan Rp tidak masuk} → disimpan sebagai `rp` supaya
+    koreksi sesudah final memakai nilai Rp menurut versi aturan slip asal (bukan bobot × tarif)."""
     snap = {iso: {"ded": r["weight"], "ot": 0.0} for iso, r in classified.items() if r["weight"]}
+    for iso, rp in (potong or {}).items():
+        if rp:
+            snap.setdefault(iso, {"ded": 0.0, "ot": 0.0})["rp"] = int(rp)
     for o in ot_days:
         if o["factor"]:
             snap.setdefault(o["date"], {"ded": 0.0, "ot": 0.0})["ot"] = o["factor"]
@@ -459,8 +468,9 @@ def snapshot_delta(old: dict, new: dict) -> dict:
         o, n = old.get(iso) or {}, new.get(iso) or {}
         dd = round(float(n.get("ded") or 0) - float(o.get("ded") or 0), 4)
         do = round(float(n.get("ot") or 0) - float(o.get("ot") or 0), 4)
-        if dd or do:
-            out[iso] = {"ded": dd, "ot": do}
+        dr = int(n.get("rp") or 0) - int(o.get("rp") or 0)
+        if dd or do or dr:
+            out[iso] = {"ded": dd, "ot": do, **({"rp": dr} if dr else {})}
     return out
 
 
