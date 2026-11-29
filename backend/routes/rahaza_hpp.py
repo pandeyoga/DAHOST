@@ -34,6 +34,7 @@ from core import material_fields  # FASE 6.6-B: SSOT nama field + alias legacy y
 from routes._maklon_adapter import legacy_orders_view as _lmo
 import uuid
 from datetime import datetime, timezone
+from utils.waktu import fmt_wib
 from core.roles import FINANCE_ROLES  # FIN-02
 
 router = APIRouter(prefix="/api/rahaza", tags=["rahaza-hpp"])
@@ -528,7 +529,7 @@ async def hpp_po_list(request: Request, business_type: str = "", search: str = "
     cache: dict = {}
     for f in paged:
         f["overhead_info"] = await _ha._po_overhead(db, f, accs, cache)
-    month = (str(date_to)[:7] if _day(date_to) else datetime.now(timezone.utc).strftime("%Y-%m"))
+    month = (str(date_to)[:7] if _day(date_to) else fmt_wib("%Y-%m"))  # bulan berjalan menurut WIB
     bt = "maklon" if (business_type or "").lower() == "maklon" else "internal"
     return serialize_doc({
         "items": [_list_row(f) for f in paged], "total": len(figs), "page": page, "per_page": per_page,
@@ -553,7 +554,7 @@ async def hpp_po_detail(po_id: str, request: Request):
 async def hpp_overhead_info(request: Request, month: str = "", business_type: str = "internal"):
     """Biaya umum produksi per pcs satu bulan (informasi, TIDAK masuk HPP)."""
     await _read_hpp(request)
-    ym = month[:7] if (len(month) >= 7 and month[4] == "-") else datetime.now(timezone.utc).strftime("%Y-%m")
+    ym = month[:7] if (len(month) >= 7 and month[4] == "-") else fmt_wib("%Y-%m")  # bulan berjalan menurut WIB
     return serialize_doc(await _ha.overhead_month(get_db(), ym, business_type))
 
 
