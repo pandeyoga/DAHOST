@@ -202,6 +202,7 @@ export default function RahazaPayrollAllowancesModule({ token }) {
 
 const KOSONG = {
   name: '', amount: 0, calc_type: 'fixed', applicable_to: 'all', department: '', employee_ids: [], description: '', is_active: true,
+  is_fixed_wage: false, ikut_gaji_harian: false, bonus_kehadiran: false,
 };
 
 function AllowanceDialog({ open, initial, departments, employees, onSave, onClose }) {
@@ -257,7 +258,9 @@ function AllowanceDialog({ open, initial, departments, employees, onSave, onClos
         <Isian label="Cara hitung">
           <SmartNativeSelect value={form.calc_type} onChange={e => setForm(f => ({ ...f, calc_type: e.target.value }))}
             searchable={false} data-testid="allowance-calc-type">
-            <option value="fixed">Jumlah tetap (Rp)</option>
+            <option value="fixed">Jumlah tetap per bulan (Rp)</option>
+            <option value="per_day_attendance">Per hari hadir (Rp × hari hadir)</option>
+            <option value="per_hour_worked">Per jam kerja (Rp × jam kerja)</option>
             <option value="percentage_gross">% dari gaji bruto</option>
           </SmartNativeSelect>
         </Isian>
@@ -319,6 +322,27 @@ function AllowanceDialog({ open, initial, departments, employees, onSave, onClos
           </div>
         </Isian>
       )}
+
+      {/* 30 Nov 2026 (aturan kehadiran): penanda komponen untuk gaji per hari, upah tetap, dan bonus kehadiran */}
+      <div className="space-y-2" data-testid="allowance-flags">
+        {form.calc_type === 'fixed' && (
+          <label className="flex items-start gap-2.5 text-sm">
+            <Checkbox className="mt-0.5" checked={!!form.ikut_gaji_harian} data-testid="allowance-ikut-gaji-harian"
+              onCheckedChange={v => setForm(f => ({ ...f, ikut_gaji_harian: v === true }))} />
+            <span>Ikut dihitung dalam gaji per hari — ikut dipotong saat staf tidak masuk</span>
+          </label>
+        )}
+        <label className="flex items-start gap-2.5 text-sm">
+          <Checkbox className="mt-0.5" checked={!!form.is_fixed_wage} data-testid="allowance-upah-tetap"
+            onCheckedChange={v => setForm(f => ({ ...f, is_fixed_wage: v === true }))} />
+          <span>Upah tetap — dasar iuran BPJS dan upah lembur</span>
+        </label>
+        <label className="flex items-start gap-2.5 text-sm">
+          <Checkbox className="mt-0.5" checked={!!form.bonus_kehadiran} data-testid="allowance-bonus-kehadiran"
+            onCheckedChange={v => setForm(f => ({ ...f, bonus_kehadiran: v === true }))} />
+          <span>Bonus kehadiran — hangus menurut tab Aturan kehadiran</span>
+        </label>
+      </div>
 
       <Isian label="Keterangan (opsional)">
         <Textarea value={form.description || ''} rows={2}
