@@ -4158,6 +4158,26 @@
   ],
   [
    "GET",
+   "/api/rahaza/payroll-attendance-rules"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-attendance-rules/groups"
+  ],
+  [
+   "GET",
+   "/api/rahaza/payroll-attendance-rules/umum/versions"
+  ],
+  [
+   "PUT",
+   "/api/rahaza/payroll-attendance-rules/x"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-attendance-rules/x/impact-preview"
+  ],
+  [
+   "GET",
    "/api/rahaza/payroll-profiles"
   ],
   [
@@ -4238,19 +4258,11 @@
   ],
   [
    "PUT",
-   "/api/rahaza/payroll-settings/attendance-bonus"
-  ],
-  [
-   "PUT",
    "/api/rahaza/payroll-settings/bpjs"
   ],
   [
    "PUT",
    "/api/rahaza/payroll-settings/kasbon"
-  ],
-  [
-   "PUT",
-   "/api/rahaza/payroll-settings/late-penalty"
   ],
   [
    "PUT",

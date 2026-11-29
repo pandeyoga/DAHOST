@@ -11,6 +11,8 @@ const RahazaSalaryAdjustmentModule = lazyRetry(() => import('../RahazaSalaryAdju
 const RahazaPayrollRunModule       = lazyRetry(() => import('../RahazaPayrollRunModule'));
 // 2026-11-02 (K22/K24/K25): SATU layar untuk seluruh rahaza_payroll_settings (API sudah ada, dulu tanpa UI).
 const RahazaPayrollSettingsModule  = lazyRetry(() => import('../RahazaPayrollSettingsModule'));
+// 30 Nov 2026 (keputusan owner): aturan potongan kehadiran per kelompok staf (centang sendiri).
+const AturanKehadiranModule        = lazyRetry(() => import('../payroll/AturanKehadiranModule'));
 
 export default function HRPayrollHub(props) {
   return (
@@ -24,6 +26,7 @@ export default function HRPayrollHub(props) {
         { key: 'allowances', label: 'Tunjangan', Component: RahazaPayrollAllowancesModule },
         { key: 'adjustments', label: 'Penyesuaian gaji', Component: RahazaSalaryAdjustmentModule },
         { key: 'run', label: 'Proses gaji', Component: RahazaPayrollRunModule },
+        { key: 'aturan', label: 'Aturan kehadiran', Component: AturanKehadiranModule },
         // 2026-11-08 (keputusan owner): dulu "Pengaturan Payroll"; dikunci uji test_w2e_sdm_payroll_config.
         { key: 'settings', label: 'Pengaturan gaji', Component: RahazaPayrollSettingsModule },
       ]}

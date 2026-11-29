@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from auth import log_activity, require_auth, serialize_doc
 from core import aturan_kehadiran as ak
 from core import aturan_kehadiran_simpan as simpan
-from core.authz import wajib_centang
+from core.authz import boleh_centang, wajib_centang
 from database import get_db
 from routes.rahaza_payroll_shared import PAYROLL_HR_ROLES, can_view_payroll_detail
 
@@ -65,7 +65,7 @@ async def _bulan_gaji_berjalan(db) -> str:
 
 @router.get("")
 async def daftar(request: Request):
-    await _pengguna(request)
+    user = await _pengguna(request)
     db = get_db()
     bulan = await _bulan_gaji_berjalan(db)
     kelompok = await simpan.daftar_kelompok(db)
@@ -86,8 +86,15 @@ async def daftar(request: Request):
         g = _grace_of(s)
         shift.append({"kode": s.get("code"), "nama": s.get("name"),
                       "toleransi_menit": int(g if g is not None else DEFAULT_GRACE_MINUTES)})
-    return serialize_doc({"bulan_gaji": bulan, "kelompok": out, "shift": shift, "aturan_bawaan": ak.DEFAULT_ATURAN,
-                          "label_baris": ak.LABEL_BARIS})
+    from core.workdays import get_work_calendar, hari_cutoff, holiday_set, periode_gaji, working_days_between
+    pf, pt = periode_gaji(bulan, await hari_cutoff(db))
+    cal = await get_work_calendar(db)
+    hari_kerja = len(working_days_between(pf, pt, cal["off_weekdays"], await holiday_set(db, pf, pt)))
+    return serialize_doc({"bulan_gaji": bulan, "periode": {"dari": pf, "sampai": pt, "hari_kerja": hari_kerja},
+                          "kelompok": out, "shift": shift, "aturan_bawaan": ak.DEFAULT_ATURAN,
+                          "label_baris": ak.LABEL_BARIS,
+                          "boleh_ubah": boleh_centang(user, *KUNCI_UBAH, peran_lama=PAYROLL_HR_ROLES),
+                          "boleh_lihat_dampak": can_view_payroll_detail(user)})
 
 
 @router.post("/groups")

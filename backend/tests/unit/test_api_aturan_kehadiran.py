@@ -85,6 +85,9 @@ def test_daftar_kelompok_dan_buat(monkeypatch, db):
     assert jumlah == {"umum": 1, k["id"]: 1}
     assert out["shift"] == [{"kode": "REG", "nama": "Reguler", "toleransi_menit": 5}]
     assert out["aturan_bawaan"]["jam_kerja_per_hari"] == 7
+    assert out["boleh_ubah"] is True and out["boleh_lihat_dampak"] is True
+    p = out["periode"]
+    assert p["dari"][8:] == "26" and p["sampai"][8:] == "25" and 20 <= p["hari_kerja"] <= 27
 
 
 def test_staf_tanpa_centang_ditolak(monkeypatch, db):

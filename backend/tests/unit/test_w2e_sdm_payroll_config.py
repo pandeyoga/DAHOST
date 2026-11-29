@@ -640,9 +640,13 @@ class TestFrontend:
         assert "'Pengaturan gaji'" in hub and "'Pengaturan Payroll'" not in hub
         assert "RahazaPayrollSettingsModule" in hub
         s = _src("frontend", "src", "components", "erp", "RahazaPayrollSettingsModule.jsx")
-        for k in ("late-penalty", "attendance-bonus", "payroll-settings/bpjs", "payroll-settings/overtime",
-                  "payroll-settings/kasbon"):
+        for k in ("payroll-settings/bpjs", "payroll-settings/overtime", "payroll-settings/kasbon"):
             assert k in s, k
+        # 30 Nov 2026: terlambat & bonus kehadiran pindah ke tab "Aturan kehadiran" (aturan per kelompok staf)
+        assert "late-penalty" not in s and "attendance-bonus" not in s
+        assert "'Aturan kehadiran'" in hub and "AturanKehadiranModule" in hub
+        ak = _src("frontend", "src", "components", "erp", "payroll", "AturanKehadiranModule.jsx")
+        assert "/api/rahaza/payroll-attendance-rules" in ak
 
     def test_layar_lain(self):
         emp = _src("frontend", "src", "components", "erp", "HREmployeeModule.jsx")
