@@ -763,6 +763,11 @@ _TRANSAKSI += " dewi_tagihan_klien dewi_pembayaran_gabungan "
 REGISTRY.update({"rahaza_ap_advances": "finance"})
 _TRANSAKSI += " rahaza_ap_advances "
 # ── akhir uang muka pemasok ──
+# 2026-11-30 — Penggajian: aturan kehadiran & potongan berversi per kelompok staf (`core.aturan_kehadiran_simpan`).
+# Konfigurasi owner/HR ⇒ bertahan saat cutoff.
+REGISTRY.update({"rahaza_payroll_rule_groups": "hr", "rahaza_payroll_rule_sets": "hr"})
+_KONFIGURASI += " rahaza_payroll_rule_groups rahaza_payroll_rule_sets "
+# ── akhir aturan kehadiran ──
 
 
 def _kind_table() -> dict[str, str]:
