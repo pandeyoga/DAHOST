@@ -71,6 +71,10 @@ async def create_allowance(request: Request):
         # Dasar iuran BPJS = upah TETAP (gaji pokok + tunjangan tetap). Tandai
         # tunjangan yang termasuk upah tetap (mis. Tunjangan Jabatan) di sini.
         "is_fixed_wage": bool(body.get("is_fixed_wage")),
+        # 30 Nov 2026 (aturan kehadiran): ikut dihitung dalam gaji per hari (nilai potongan tidak masuk) &
+        # penanda bonus kehadiran (menggantikan daftar `allowance_ids` di pengaturan bonus lama).
+        "ikut_gaji_harian": bool(body.get("ikut_gaji_harian")),
+        "bonus_kehadiran": bool(body.get("bonus_kehadiran")),
         "applicable_to": body.get("applicable_to") or "all",  # all | department | employee
         "department": body.get("department") or "",
         "employee_ids": body.get("employee_ids") or [],
@@ -90,8 +94,12 @@ async def update_allowance(allowance_id: str, request: Request):
     db = get_db()
     body = await request.json()
     allowed_keys = ["name", "amount", "calc_type", "applicable_to", "department",
-                    "employee_ids", "description", "is_active", "is_fixed_wage"]
+                    "employee_ids", "description", "is_active", "is_fixed_wage",
+                    "ikut_gaji_harian", "bonus_kehadiran"]
     upd = {k: body[k] for k in allowed_keys if k in body}
+    for flag in ("ikut_gaji_harian", "bonus_kehadiran"):
+        if flag in upd:
+            upd[flag] = bool(upd[flag])
     if "calc_type" in upd and upd["calc_type"] not in VALID_ALLOWANCE_CALC_TYPES:
         raise HTTPException(
             400,

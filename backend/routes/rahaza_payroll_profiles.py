@@ -181,6 +181,60 @@ def _keep_unused_period(doc: dict, body: dict, existing: Optional[dict]) -> dict
     return doc
 
 
+def _normalisasi_komponen(raw: list, lama: list, *, hari_ini: date) -> list:
+    """Komponen gaji per staf (30 Nov 2026): riwayat `[{allowance_id, amount, berlaku_mulai}]`.
+
+    Entri `raw` ditambahkan ke riwayat `lama`; entri dengan (komponen, tanggal berlaku) yang sama diganti.
+    Tanpa `berlaku_mulai` → awal periode gaji berikutnya (tanggal 26; keputusan owner: perubahan nominal tanpa
+    tanggal mulai berlaku periode berikutnya)."""
+    from core.workdays import awal_periode_berikut
+    out = {(k.get("allowance_id"), str(k.get("berlaku_mulai") or "")): dict(k)
+           for k in (lama or []) if isinstance(k, dict) and k.get("allowance_id")}
+    for i, k in enumerate(raw or [], start=1):
+        aid = (k or {}).get("allowance_id")
+        if not aid:
+            raise HTTPException(400, f"Komponen ke-{i}: pilih komponen gajinya.")
+        try:
+            amount = float(k.get("amount") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"Komponen ke-{i}: nominal harus berupa angka.")
+        if amount < 0:
+            raise HTTPException(400, f"Komponen ke-{i}: nominal tidak boleh minus.")
+        mulai = str(k.get("berlaku_mulai") or "").strip()[:10]
+        if mulai:
+            try:
+                date.fromisoformat(mulai)
+            except ValueError:
+                raise HTTPException(400, f"Komponen ke-{i}: tanggal berlaku tidak valid.")
+        else:
+            mulai = awal_periode_berikut(hari_ini).isoformat()
+        out[(aid, mulai)] = {"allowance_id": aid, "amount": amount, "berlaku_mulai": mulai}
+    return sorted(out.values(), key=lambda k: (str(k["allowance_id"]), str(k["berlaku_mulai"])))
+
+
+async def _isian_komponen(db, body: dict, existing: Optional[dict]) -> dict:
+    """Isian baru profil (komponen per staf, kelompok aturan) — HANYA bila dikirim; layar lama tidak menghapusnya."""
+    from utils.waktu import today_wib
+    out: dict = {}
+    if "komponen" in body:
+        raw = body.get("komponen") or []
+        ids = {k.get("allowance_id") for k in raw if isinstance(k, dict) and k.get("allowance_id")}
+        if ids:
+            ada = {a["allowance_id"] async for a in db.da_payroll_allowances.find(
+                {"allowance_id": {"$in": list(ids)}}, {"_id": 0, "allowance_id": 1})}
+            hilang = ids - ada
+            if hilang:
+                raise HTTPException(400, "Komponen gaji yang dipilih tidak ditemukan. Muat ulang halaman.")
+        lama = [] if body.get("komponen_ganti_semua") else (existing or {}).get("komponen") or []
+        out["komponen"] = _normalisasi_komponen(raw, lama, hari_ini=today_wib())
+    if "rule_group_id" in body:
+        gid = (body.get("rule_group_id") or "").strip() or None
+        if gid and gid != "umum" and not await db.rahaza_payroll_rule_groups.find_one({"id": gid}, {"_id": 0, "id": 1}):
+            raise HTTPException(400, "Kelompok aturan tidak ditemukan.")
+        out["rule_group_id"] = None if gid == "umum" else gid
+    return out
+
+
 def _normalize_profile(body: dict) -> dict:
     pay_scheme = (body.get("pay_scheme") or "monthly").lower()
     period_type = (body.get("period_type") or "monthly").lower()
@@ -237,6 +291,7 @@ async def upsert_profile(request: Request):
     doc = _normalize_profile(body)
     existing = await db.rahaza_payroll_profiles.find_one({"employee_id": emp_id, "active": True}, {"_id": 0})
     _keep_unused_period(doc, body, existing)   # HR2
+    doc.update(await _isian_komponen(db, body, existing))   # 30 Nov 2026: komponen per staf + kelompok aturan
     if existing:
         doc = _manual_rate_edit(existing, doc, body.get("effective_from"))
     now = _now()
@@ -273,6 +328,7 @@ async def update_profile(pid: str, request: Request):
     body["employee_id"] = existing["employee_id"]  # cannot change
     doc = _manual_rate_edit(existing, _keep_unused_period(_normalize_profile(body), body, existing),
                             body.get("effective_from"))
+    doc.update(await _isian_komponen(db, body, existing))   # 30 Nov 2026: komponen per staf + kelompok aturan
     doc.update({
         "updated_at": _now(),
         "updated_by": user["id"],

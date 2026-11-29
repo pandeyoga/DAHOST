@@ -24,6 +24,25 @@ def _to_date(v) -> date:
     return date.fromisoformat(str(v)[:10])
 
 
+DEFAULT_HARI_CUTOFF = 25   # owner 30 Nov 2026: cut-off absen tgl 26 s/d 25 (gaji Nov = absen 26 Okt–25 Nov)
+
+
+def _tanggal_mulai(y: int, m: int, hari_cutoff: int) -> date:
+    """Tanggal mulai periode gaji di bulan (y, m) = hari setelah cut-off; dijepit ke akhir bulan (Februari)."""
+    from calendar import monthrange
+    return date(y, m, min(int(hari_cutoff) + 1, monthrange(y, m)[1]))
+
+
+def awal_periode_berikut(hari: date, hari_cutoff: int = DEFAULT_HARI_CUTOFF) -> date:
+    """Tanggal mulai periode gaji BERIKUTNYA setelah `hari` (cut-off 25: 20 Nov → 26 Nov; 26 Nov → 26 Des).
+    Dipakai sebagai tanggal berlaku bawaan perubahan gaji/komponen tanpa tanggal (keputusan 30 Nov 2026)."""
+    d = _to_date(hari)
+    if d.day <= int(hari_cutoff):
+        return _tanggal_mulai(d.year, d.month, hari_cutoff)
+    y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    return _tanggal_mulai(y, m, hari_cutoff)
+
+
 def off_weekdays_for(work_days_per_week: int) -> frozenset[int]:
     """Hari libur mingguan (0=Senin … 6=Minggu). 6 hari kerja → Minggu libur; 5 → Sabtu+Minggu."""
     n = max(1, min(7, int(work_days_per_week or DEFAULT_WORK_DAYS_PER_WEEK)))

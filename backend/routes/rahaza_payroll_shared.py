@@ -219,13 +219,31 @@ async def _generate_run_number(db) -> str:
 # ALLOWANCE HELPER (PROPER ASYNC VERSION)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-async def _get_applicable_allowances(db, employee: dict) -> list:
+def komponen_berlaku(profile: dict | None, on: date | None) -> dict:
+    """{allowance_id: nominal} dari `profile.komponen` (nominal per staf, 30 Nov 2026) yang berlaku pada `on`:
+    entri terbaru dengan `berlaku_mulai` ≤ `on`. Tanpa `on` → entri terbaru apa pun."""
+    out: dict = {}
+    rows = sorted([k for k in ((profile or {}).get("komponen") or []) if isinstance(k, dict) and k.get("allowance_id")],
+                  key=lambda k: str(k.get("berlaku_mulai") or ""))
+    batas = on.isoformat() if on else None
+    for k in rows:
+        if batas is None or str(k.get("berlaku_mulai") or "") <= batas:
+            out[k["allowance_id"]] = float(k.get("amount") or 0)
+    return out
+
+
+async def _get_applicable_allowances(db, employee: dict, profile: dict | None = None,
+                                     on: date | None = None) -> list:
     """
-    Ambil semua tunjangan tetap yang berlaku untuk karyawan ini.
-    applicable_to: 'all' | 'department' | 'employee'
+    Ambil semua tunjangan yang berlaku untuk karyawan ini.
+    applicable_to: 'all' | 'department' | 'employee' (template lama, tidak diubah)
+    + 30 Nov 2026: komponen di Profil Gaji (`profile.komponen`) — nominal PER STAF yang menimpa nominal template,
+      berlaku mulai `berlaku_mulai` (≤ `on`, biasanya akhir periode gaji); komponen yang dipasang di profil ikut
+      berlaku walau cakupan templatenya tidak memuat staf ini.
     """
     emp_id = employee.get("id") or employee.get("employee_id")
     dept = employee.get("department") or ""
+    per_staf = komponen_berlaku(profile, on)
 
     all_templates = await db.da_payroll_allowances.find(
         {"is_active": True}, {"_id": 0}
@@ -234,7 +252,10 @@ async def _get_applicable_allowances(db, employee: dict) -> list:
     applicable = []
     for t in all_templates:
         scope = t.get("applicable_to", "all")
-        if scope == "all":
+        aid = t.get("allowance_id")
+        if aid in per_staf:
+            applicable.append({**t, "amount": per_staf[aid], "nominal_per_staf": True})
+        elif scope == "all":
             applicable.append(t)
         elif scope == "department" and dept and t.get("department") == dept:
             applicable.append(t)
@@ -848,7 +869,7 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
     base_earnings_total = sum(e["amount"] for e in earnings)
     earnings.extend(corr_earn)
     earnings_total = sum(e["amount"] for e in earnings)
-    applicable_allowances = await _get_applicable_allowances(db, emp)
+    applicable_allowances = await _get_applicable_allowances(db, emp, profile, pt)   # nominal per staf (30 Nov)
 
     # ─── LEMBUR per hari (Tahap 2) ────────────────────────────────────────────
     ot_days = await _overtime_for_context(db, emp, ctx, cal, ot_cfg, rule=rules.OVERTIME_RULE)
