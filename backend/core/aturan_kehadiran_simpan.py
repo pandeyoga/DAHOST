@@ -38,7 +38,7 @@ def _umum() -> dict:
 
 
 async def daftar_kelompok(db) -> list:
-    rows = [r async for r in db[GROUPS].find({"aktif": {"$ne": False}}, {"_id": 0})]
+    rows = [r async for r in db.rahaza_payroll_rule_groups.find({"aktif": {"$ne": False}}, {"_id": 0})]
     rows = [r for r in rows if r.get("id") != KELOMPOK_UMUM]
     return [_umum()] + sorted(rows, key=lambda r: str(r.get("nama") or "").lower())
 
@@ -46,7 +46,7 @@ async def daftar_kelompok(db) -> list:
 async def _kelompok_ada(db, group_id: str) -> bool:
     if group_id == KELOMPOK_UMUM:
         return True
-    return bool(await db[GROUPS].find_one({"id": group_id, "aktif": {"$ne": False}}, {"_id": 0, "id": 1}))
+    return bool(await db.rahaza_payroll_rule_groups.find_one({"id": group_id, "aktif": {"$ne": False}}, {"_id": 0, "id": 1}))
 
 
 async def kelompok_profil(db, profile: Optional[dict]) -> str:
@@ -64,7 +64,7 @@ async def kelompok_staf(db, employee_id: str) -> str:
 
 
 async def _versi_terbaru(db, group_id: str, bulan_gaji: str) -> Optional[dict]:
-    rows = [r async for r in db[SETS].find({"group_id": group_id}, {"_id": 0})]
+    rows = [r async for r in db.rahaza_payroll_rule_sets.find({"group_id": group_id}, {"_id": 0})]
     cocok = [r for r in rows if not r.get("diganti_oleh")
              and (not r.get("berlaku_mulai") or str(r["berlaku_mulai"]) <= str(bulan_gaji))]
     if not cocok:
@@ -90,11 +90,11 @@ async def aturan_berlaku(db, group_id: str, bulan_gaji: str) -> dict:
 async def ambil_versi(db, versi_id: str) -> Optional[dict]:
     if not versi_id:
         return None
-    return await db[SETS].find_one({"id": versi_id}, {"_id": 0})
+    return await db.rahaza_payroll_rule_sets.find_one({"id": versi_id}, {"_id": 0})
 
 
 async def daftar_versi(db, group_id: str) -> list:
-    rows = [r async for r in db[SETS].find({"group_id": group_id}, {"_id": 0})]
+    rows = [r async for r in db.rahaza_payroll_rule_sets.find({"group_id": group_id}, {"_id": 0})]
     return sorted(rows, key=lambda r: (str(r.get("berlaku_mulai") or ""), str(r.get("created_at") or "")),
                   reverse=True)
 
@@ -110,8 +110,8 @@ async def simpan_versi(db, group_id: str, aturan: dict, berlaku_mulai: Optional[
     doc = {"id": str(uuid.uuid4()), "group_id": gid, "berlaku_mulai": bulan, "aturan": ak.normalisasi(aturan),
            "created_at": _now(), "created_by": (user or {}).get("id"), "created_by_name": (user or {}).get("name", ""),
            "diganti_oleh": None}
-    await db[SETS].insert_one(doc)
-    await db[SETS].update_many({"group_id": gid, "berlaku_mulai": bulan, "diganti_oleh": None, "id": {"$ne": doc["id"]}},
+    await db.rahaza_payroll_rule_sets.insert_one(doc)
+    await db.rahaza_payroll_rule_sets.update_many({"group_id": gid, "berlaku_mulai": bulan, "diganti_oleh": None, "id": {"$ne": doc["id"]}},
                                {"$set": {"diganti_oleh": doc["id"]}})
     doc.pop("_id", None)
     return doc
@@ -130,7 +130,7 @@ async def buat_kelompok(db, nama: str, user: dict, *, bulan_gaji: Optional[str] 
         bulan_gaji = today_wib().strftime("%Y-%m")
     k = {"id": f"kel-{uuid.uuid4().hex[:8]}", "nama": nama, "aktif": True, "created_at": _now(),
          "created_by": (user or {}).get("id"), "created_by_name": (user or {}).get("name", "")}
-    await db[GROUPS].insert_one(k)
+    await db.rahaza_payroll_rule_groups.insert_one(k)
     k.pop("_id", None)
     umum = await aturan_berlaku(db, KELOMPOK_UMUM, bulan_gaji)
     await simpan_versi(db, k["id"], umum["aturan"], None, user)
