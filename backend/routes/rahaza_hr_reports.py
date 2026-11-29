@@ -28,6 +28,20 @@ from typing import Optional
 import io
 from utils.waktu import today_wib
 
+
+def kueri_staf_periode(dari: str, sampai: str) -> dict:
+    """30 Nov 2026 (owner, spek 6.7): staf aktif + staf yang KELUAR di tengah periode (dulu hanya `active`, sehingga
+    rekap absen/lembur gaji terakhir staf yang resign hilang). Tanggal keluar = kolom yang sama dengan mesin gaji."""
+    from routes.rahaza_payroll_rules import END_DATE_FIELDS
+    return {"$or": [{"active": True}] + [{f: {"$gte": str(dari)[:10]}} for f in END_DATE_FIELDS]}
+
+
+async def periode_gaji_berjalan(db) -> tuple[str, str]:
+    """Rentang periode gaji yang memuat hari ini (cut-off dari Pengaturan gaji; bawaan 26–25)."""
+    from core.workdays import bulan_gaji_dari, hari_cutoff, periode_gaji
+    c = await hari_cutoff(db)
+    return periode_gaji(bulan_gaji_dari(today_wib(), c), c)
+
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/rahaza/hr/reports", tags=["rahaza-hr-reports"])
 
@@ -161,15 +175,13 @@ async def get_attendance_summary(
     await _require_hr_admin(request)
     db = get_db()
     
-    # Default to current month if no dates provided
+    # Bawaan: periode gaji berjalan bila tanggal tidak dikirim
     if not from_date or not to_date:
-        today = today_wib()
-        from_date = today.replace(day=1).isoformat()
-        last_day = (today.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
-        to_date = last_day.isoformat()
+        # 30 Nov 2026: bawaan = periode gaji berjalan (26–25), dulu bulan kalender.
+        from_date, to_date = await periode_gaji_berjalan(db)
     
-    # Build employee filter
-    emp_query = {"active": True}
+    # Build employee filter — staf aktif + yang keluar di tengah periode (30 Nov 2026)
+    emp_query = kueri_staf_periode(from_date, to_date)
     if department_id:
         emp_query["department"] = department_id  # 2026-11-06 (pola P3): master karyawan menyimpan NAMA departemen di `department`
     if location_id:
@@ -308,13 +320,11 @@ async def get_overtime_summary(
     db = get_db()
     
     if not from_date or not to_date:
-        today = today_wib()
-        from_date = today.replace(day=1).isoformat()
-        last_day = (today.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
-        to_date = last_day.isoformat()
+        # 30 Nov 2026: bawaan = periode gaji berjalan (26–25), dulu bulan kalender.
+        from_date, to_date = await periode_gaji_berjalan(db)
     
-    # Build employee filter
-    emp_query = {"active": True}
+    # Build employee filter — staf aktif + yang keluar di tengah periode (30 Nov 2026)
+    emp_query = kueri_staf_periode(from_date, to_date)
     if department_id:
         emp_query["department"] = department_id  # 2026-11-06 (pola P3): master karyawan menyimpan NAMA departemen di `department`
     if location_id:
@@ -462,7 +472,17 @@ async def get_payroll_summary(
             }
         run_id = latest_run["id"]
     else:
-        run = await db.rahaza_payroll_runs.find_one({"period_code": period_code}, {"_id": 0})
+        # 30 Nov 2026: pemilih layar mengirim id run; `period_code` lama tetap; 'YYYY-MM' = bulan gaji (bulan tanggal
+        # akhir periode) — run final terbaru bulan itu.
+        run = await db.rahaza_payroll_runs.find_one(
+            {"$or": [{"id": period_code}, {"period_code": period_code}]}, {"_id": 0})
+        if not run and len(period_code) == 7 and period_code[4] == "-":
+            from routes.rahaza_payroll_rules import payroll_month
+            cand = [r for r in await db.rahaza_payroll_runs.find(
+                {"status": {"$ne": "cancelled"}, "period_to": {"$gte": f"{period_code}-01", "$lte": f"{period_code}-31"}},
+                {"_id": 0}).to_list(50) if payroll_month(r.get("period_from"), r.get("period_to")) == period_code]
+            cand.sort(key=lambda r: (r.get("status") == "finalized", str(r.get("created_at") or "")), reverse=True)
+            run = cand[0] if cand else None
         if not run:
             raise HTTPException(404, "Payroll run tidak ditemukan.")
         run_id = run["id"]

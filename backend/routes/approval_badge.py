@@ -154,6 +154,14 @@ async def approval_groups(db, user: dict, *, exclude=frozenset(), with_keys: boo
             groups.append(_group("cmt_variance", "Tagihan CMT bertanda selisih", "prod-cmt-billing",
                                  "alert-triangle", var, exclude, with_keys=with_keys))
 
+    # 30 Nov 2026 (owner): alur gaji — antrean menurut centang langkahnya (ajuan sendiri tidak dihitung).
+    if izin_atau_peran_lama(user, (), ("mod.hr_payroll_check.approve",)):
+        groups.append(_group("payroll_check", "Gaji menunggu dicek Accounting", "hr-payroll-run", "banknote",
+                             await _open_keys(db, "payroll_check", extra=not_mine_uid), exclude, with_keys=with_keys))
+    if izin_atau_peran_lama(user, (), ("mod.hr_payroll_final.approve",)):
+        groups.append(_group("payroll_final", "Gaji menunggu persetujuan pemilik", "hr-payroll-run", "banknote",
+                             await _open_keys(db, "payroll_final"), exclude, with_keys=with_keys))
+
     # K1 — retur menunggu keputusan gudang.
     if izin_atau_peran_lama(user, _warehouse_roles(), ("mod.wh_returns.approve",)):
         rt = await _open_keys(db, "wh_return")

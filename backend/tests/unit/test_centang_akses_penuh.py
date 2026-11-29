@@ -55,7 +55,8 @@ def U(role, *perms, method="GET", path="/"):
     ("PUT", "/api/marketing/accounts/a1/ship-sla", "mod.mkt_accounts.edit"),
     ("PATCH", "/api/dewi/kasbon/requests/k1/disburse", "mod.fin_pencairan.approve"),
     ("POST", "/api/hr/expenses/claims/c1/disburse", "mod.fin_pencairan.approve"),
-    ("POST", "/api/rahaza/payroll-runs/r1/pay-bpjs", "mod.hr_payroll.approve"),
+    # 30 Nov 2026: bayar gaji/BPJS/PPh21 = Keuangan › Pembayaran & Pencairan Uang (alur gaji baru).
+    ("POST", "/api/rahaza/payroll-runs/r1/pay-bpjs", "mod.fin_pencairan.approve"),
     ("POST", "/api/rahaza/grn-qc/inspect/g1", "mod.wh_receiving.approve"),
     ("POST", "/api/wms/opname3/s1/approve", "mod.wh_opname.approve"),
     ("POST", "/api/rahaza/material-adjust", "mod.wh_stock.create"),

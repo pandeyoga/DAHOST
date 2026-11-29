@@ -7,14 +7,25 @@
  *    "Jurnal gaji" di baris alat);
  *  • daftar = TabelData + unduh Excel/CSV; aksi baris dulu 10+ ikon/huruf kecil tanpa label (ikon uang, BK, BT, P, ×) →
  *    paling banyak 1 tombol berlabel + menu "Lainnya" berlabel lengkap;
- *  • rincian run = DetailPopup; semua form (buat run, bayar gaji, bayar BPJS/PPh21, finalisasi, pembatalan,
- *    penyesuaian slip) = FormPopup standar; tanggal = DatePicker.
+ *  • semua form (buat run, bayar gaji, bayar BPJS/PPh21, finalisasi, pembatalan, penyesuaian slip) = FormPopup
+ *    standar; tanggal = DatePicker.
+ *
+ * 30 Nov 2026 (owner): alur Draf → Diajukan (HR) → Dicek Accounting → Disetujui pemilik (final) → Dibayar, tiap
+ * langkah dengan kotak centangnya sendiri; "Kembalikan dengan alasan" sebelum final. Rincian run kini DI HALAMAN
+ * (slot `detail`, bukan popup): daftar staf → klik staf = rincian gaji + linimasa 26–25 di bawah barisnya
+ * (RowDetail). Hari tanpa catatan bisa ditandai massal. Q8 tetap: Keuangan hanya total & nilai transfer.
  */
-import { useState, useEffect, useCallback, useReducer, useMemo } from 'react';
+import { useState, useEffect, useCallback, useReducer, useMemo, useRef } from 'react';
 import {
-  AlertTriangle, BookOpen, CheckCircle, Copy, Download, Eye, FileText, FilesIcon, Lock, MoreHorizontal, Plus,
-  RefreshCw, RotateCcw, ShieldAlert, Trash2, Wallet, X,
+  AlertTriangle, BookOpen, CheckCircle, ClipboardCheck, Copy, Download, Eye, FileText, FilesIcon, Lock,
+  MoreHorizontal, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Trash2, Undo2, Wallet, X,
 } from 'lucide-react';
+import { Checkbox } from '@/components/ui/checkbox';
+import { cn } from '@/lib/utils';
+import RincianGajiStaf from './payroll/RincianGajiStaf';
+import LinimasaGaji from './payroll/LinimasaGaji';
+import HariTanpaCatatanPanel, { hariTanpaCatatan } from './payroll/HariTanpaCatatanPanel';
+import { punyaCentang } from '../../lib/rbac';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -25,16 +36,16 @@ import FilterChips from '@/components/ui/filter-chips';
 import TabelData from '@/components/ui/tabel-data';
 import TombolUnduh from '@/components/ui/tombol-unduh';
 import FormPopup, { Isian } from '@/components/ui/form-popup';
-import DetailPopup, { BarisDetail } from '@/components/ui/detail-popup';
+import { BarisDetail } from '@/components/ui/detail-popup';
 import DatePicker, { formatTanggalID } from '@/components/ui/date-picker';
 import SmartNativeSelect from '@/components/ui/smart-native-select';
-import PageLayout from './layout/PageLayout';
+import PageLayout, { DetailPanel } from './layout/PageLayout';
 import { EmptyState, Notice, StatTile, StatusBadge } from './moduleAtoms';
 import { toast } from 'sonner';
 import PaginationLite, { useClientPagination } from '@/components/ui/pagination-lite';
 import { formatRupiah } from '@/lib/format';
 import CashAccountSelect, { usePaymentCashAccounts } from './SdmCashAccountSelect';
-import { todayWIB, lastMonthPeriodWIB } from '../../lib/waktu';
+import { labelPeriodeGaji, periodeGajiTerakhirWIB, todayWIB } from '../../lib/waktu';
 import { MoneyInput } from '@/components/ui/money-input';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 
@@ -47,9 +58,38 @@ const bpjsDue = (run, agency) => {
 const bpjsPaid = (run, agency) => (run.bpjs_payments || {})[agency]?.status === 'paid';
 
 const fmtIDR = formatRupiah;
-const RUN_STATUS = { draft: 'Draf', finalized: 'Final', cancelled: 'Dibatalkan' };
+// 30 Nov 2026: alur gaji (backend VALID_RUN_STATUS / LABEL_STATUS_RUN).
+const RUN_STATUS = { draft: 'Draf', submitted: 'Diajukan', checked: 'Dicek Accounting', finalized: 'Final', cancelled: 'Dibatalkan' };
+const ALUR = [['draft', 'Draf'], ['submitted', 'Diajukan HR'], ['checked', 'Dicek Accounting'],
+  ['finalized', 'Disetujui pemilik'], ['paid', 'Dibayar']];
+const BELUM_FINAL = ['draft', 'submitted', 'checked'];
+// Tinjauan 30 Nov: tombol langkah hanya untuk pemegang centangnya (server tetap memeriksa); lainnya melihat siapa
+// yang ditunggu. Kunci = backend data/module_catalog.ENDPOINT_RULES.
+const CENTANG_LANGKAH = {
+  draft: ['mod.hr_payroll.edit', 'Menunggu diajukan HR'],
+  submitted: ['mod.hr_payroll_check.approve', 'Menunggu dicek Accounting'],
+  checked: ['mod.hr_payroll_final.approve', 'Menunggu persetujuan pemilik'],
+  bayar: ['mod.fin_pencairan.approve', 'Menunggu dibayar Keuangan'],
+};
+const bolehLangkah = (k) => punyaCentang(undefined, CENTANG_LANGKAH[k][0]);
+const menunggu = (k) => <span className="text-xs text-muted-foreground md:whitespace-nowrap">{CENTANG_LANGKAH[k][1]}</span>;
+// Label potongan per jenis untuk ringkasan Accounting (kunci = type baris potongan slip)
+const LABEL_POTONGAN = {
+  late: 'Terlambat', early_leave: 'Pulang cepat', absence: 'Tidak masuk', absence_correction: 'Koreksi absen',
+  bpjs_kesehatan: 'BPJS Kesehatan', bpjs_jht: 'BPJS JHT', bpjs_jp: 'BPJS JP', pph21: 'PPh 21', kasbon: 'Kasbon',
+  manual_adjustment: 'Potongan penyesuaian',
+};
 const runStatusLabel = (s) => RUN_STATUS[s] || s || '—';
 const periodeLabel = (r) => `${formatTanggalID(r.period_from) || r.period_from || '—'} – ${formatTanggalID(r.period_to) || r.period_to || '—'}`;
+// Rentang ringkas untuk daftar ("26 Okt – 25 Nov 2026"); tabel bawaan selebar isinya, jadi teks dibuat pendek.
+const periodeRingkas = (r) => {
+  const a = formatTanggalID(r.period_from) || r.period_from || '—';
+  const b = formatTanggalID(r.period_to) || r.period_to || '—';
+  const ta = String(r.period_from || '').slice(0, 4);
+  return ta && ta === String(r.period_to || '').slice(0, 4) ? `${a.replace(/\s\d{4}$/, '')} – ${b}` : `${a} – ${b}`;
+};
+// 30 Nov 2026 (owner: cut-off absen 26–25): nama bulan gaji = bulan tanggal akhir periode.
+const labelGaji = (r) => labelPeriodeGaji(r.period_from, r.period_to);
 const bayarLabel = (r) => (r.status !== 'finalized' ? '—' : r.payment_status === 'paid' ? 'Dibayar' : 'Belum dibayar');
 
 const _PR_INIT = { runs: [], loading: true };
@@ -91,7 +131,7 @@ function GLStatusBadge({ run, onNavigate }) {
    (usePaymentCashAccounts) — daftar hard-code lama memuat "Bank Umum (1-1200)" = akun header
    (jurnal ditolak) dan tidak memuat 15 rekening lain (BRI, GoPay, dll.). */
 
-/* Periode bulan lalu {from, to} menurut tanggal WIB = `lastMonthPeriodWIB()` (lib/waktu).
+/* Periode gaji terakhir {from, to} menurut tanggal WIB = `periodeGajiTerakhirWIB()` (lib/waktu; 30 Nov 2026: 26–25).
    2026-11-02 (P5 butir 11): dulu tanggal lokal dibuat lalu diformat `toISOString()` (UTC) → di browser
    WIB tanggal mundur sehari: tombol pada 1 Nov menghasilkan 30 Sep → 31 Okt (32 hari) dan kasbon
    periode Okt tidak terpotong. Helper lokal dihapus; SSOT tanggal ada di lib/waktu. */
@@ -181,7 +221,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
   // dengan alasan). Gaji bersih minus ditolak backend dengan daftar nama karyawan.
   const [finalizeDialog, setFinalizeDialog] = useState(null);
   const [overrideReason, setOverrideReason] = useState('');
-  const finalizeRun = (id) => { setOverrideReason(''); setFinalizeDialog(runs.find(x => x.id === id) || { id }); };
+  const finalizeRun = (id) => { setOverrideReason(''); setFinalizeDialog(runs.find(x => x.id === id) || viewing?.run || { id }); };
   const submitFinalize = async () => {
     if (!finalizeDialog) return;
     const id = finalizeDialog.id;
@@ -191,13 +231,46 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
         method: 'POST', headers, body: JSON.stringify({ override_reason: overrideReason.trim() || undefined }),
       });
       if (r.ok) {
-        toast.success('Run difinalisasi & jurnal GL dibuat'); setFinalizeDialog(null); refresh();
+        toast.success('Gaji disetujui (final) & jurnal beban gaji dibuat'); setFinalizeDialog(null); refresh();
         if (viewing?.run?.id === id) openRun(id);
       } else {
-        // 2026-11-02 (P5 butir 3): jurnal gagal → run tetap draft; tampilkan penyebabnya apa adanya.
+        // 2026-11-02 (P5 butir 3): jurnal gagal → run tetap berstatus Dicek; tampilkan penyebabnya apa adanya.
         const msg = await errDetail(r, `Gagal finalisasi penggajian (HTTP ${r.status})`);
         toast.error(msg); setError(msg); refresh();
       }
+    } finally { setPaying(false); }
+  };
+
+  // 30 Nov 2026 — alur gaji: Ajukan (HR) → Cek gaji (Accounting) → Setujui final (pemilik); Kembalikan dengan alasan.
+  const [alurDialog, setAlurDialog] = useState(null);   // { jenis: 'check'|'return', run }
+  const [alurTeks, setAlurTeks] = useState('');
+  const [alurAlasanSod, setAlurAlasanSod] = useState('');
+  const setelahAlur = (id) => { refresh(); if (viewing?.run?.id === id) openRun(id); };
+  const submitRun = async (run) => {
+    if (!(await confirmDialog({
+      title: `Ajukan ${run.run_number} ke Accounting?`,
+      body: 'Sesudah diajukan, slip tidak bisa diubah atau dihitung ulang kecuali dikembalikan ke Draf dengan alasan.',
+      confirmLabel: 'Ajukan', cancelLabel: 'Kembali',
+    }))) return;
+    const r = await fetch(`/api/rahaza/payroll-runs/${run.id}/submit`, { method: 'POST', headers });
+    if (r.ok) { toast.success(`${run.run_number} diajukan ke Accounting`); setelahAlur(run.id); }
+    else toast.error(await errDetail(r, `Gagal mengajukan (HTTP ${r.status})`));
+  };
+  const bukaAlur = (jenis, run) => { setAlurTeks(''); setAlurAlasanSod(''); setAlurDialog({ jenis, run }); };
+  const simpanAlur = async () => {
+    if (!alurDialog) return;
+    const { jenis, run } = alurDialog;
+    setPaying(true);
+    try {
+      const body = jenis === 'check'
+        ? { catatan: alurTeks.trim() || undefined, override_reason: alurAlasanSod.trim() || undefined }
+        : { alasan: alurTeks.trim() };
+      const url = jenis === 'check' ? `/api/rahaza/payroll-runs/${run.id}/check` : `/api/rahaza/payroll-runs/${run.id}/return`;
+      const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+      if (!r.ok) { toast.error(await errDetail(r, `Gagal (HTTP ${r.status})`)); return; }
+      toast.success(jenis === 'check' ? `${run.run_number} sudah dicek — menunggu persetujuan pemilik`
+        : `${run.run_number} dikembalikan ke ${run.status === 'checked' ? 'Diajukan' : 'Draf'}`);
+      setAlurDialog(null); setelahAlur(run.id);
     } finally { setPaying(false); }
   };
 
@@ -353,11 +426,18 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
   const openRun = async (id) => {
     const r = await fetch(`/api/rahaza/payroll-runs/${id}`, { headers });
     if (r.ok) setViewing(await r.json());
+    else toast.error(await errDetail(r, `Gagal membuka proses gaji (HTTP ${r.status})`));
   };
 
-  /* Salin Bulan Lalu — pre-fill modal dengan periode bulan lalu */
+  /* Periode gaji terakhir (26–25) — pre-fill modal; tanggal cut-off dari Pengaturan gaji (bawaan 25). */
+  const [hariCutoff, setHariCutoff] = useState(25);
+  useEffect(() => {
+    fetch('/api/rahaza/payroll-settings/work-calendar', { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => (r.ok ? r.json() : null)).then(d => { if (d && d.hari_cutoff) setHariCutoff(Number(d.hari_cutoff)); })
+      .catch(() => {});
+  }, [token]);
   const salinBulanLalu = () => {
-    setCreateInitial(lastMonthPeriodWIB());
+    setCreateInitial(periodeGajiTerakhirWIB(new Date(), hariCutoff));
     setCreating(true);
   };
 
@@ -372,13 +452,30 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
 
   /** Aksi baris (aturan tampil sama dengan versi lama; kini berlabel dan dikelompokkan). */
   const aksiUtama = (r) => {
+    // 30 Nov 2026: satu tombol utama per langkah alur; centang langkahnya diperiksa server (pesan jelas bila tidak).
+    if (CENTANG_LANGKAH[r.status] && !bolehLangkah(r.status)) return menunggu(r.status);
     if (r.status === 'draft') {
       return (
-        <Button size="sm" variant="success" onClick={() => finalizeRun(r.id)} data-testid={`pr-finalize-${r.run_number}`}>
-          <Lock />Finalisasi
+        <Button size="sm" onClick={() => submitRun(r)} data-testid={`pr-submit-${r.run_number}`}>
+          <Send />Ajukan
         </Button>
       );
     }
+    if (r.status === 'submitted') {
+      return (
+        <Button size="sm" onClick={() => bukaAlur('check', r)} data-testid={`pr-check-${r.run_number}`}>
+          <ClipboardCheck />Cek gaji
+        </Button>
+      );
+    }
+    if (r.status === 'checked') {
+      return (
+        <Button size="sm" variant="success" onClick={() => finalizeRun(r.id)} data-testid={`pr-finalize-${r.run_number}`}>
+          <Lock />Setujui final
+        </Button>
+      );
+    }
+    if (r.status === 'finalized' && r.gl_je_number && r.payment_status !== 'paid' && !bolehLangkah('bayar')) return menunggu('bayar');
     if (r.status === 'finalized' && r.gl_je_number && r.payment_status !== 'paid') {
       return (
         <Button size="sm" variant="outline" onClick={() => { setPayDialog(r); setPayForm(f => ({ ...f, payment_date: todayWIB() })); }}
@@ -398,8 +495,13 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => openRun(r.id)} data-testid={`pr-view-${r.run_number}`}>
-          <Eye className="mr-2 h-4 w-4" />Lihat rincian slip
+          <Eye className="mr-2 h-4 w-4" />Lihat rincian per staf
         </DropdownMenuItem>
+        {(r.status === 'submitted' || r.status === 'checked') && (
+          <DropdownMenuItem onSelect={() => bukaAlur('return', r)} data-testid={`pr-return-${r.run_number}`}>
+            <Undo2 className="mr-2 h-4 w-4" />Kembalikan ke {r.status === 'checked' ? 'Diajukan' : 'Draf'} (dengan alasan)
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={() => exportCsv(r.id, r.run_number)} data-testid={`pr-csv-${r.run_number}`}>
           <Download className="mr-2 h-4 w-4" />Unduh CSV
         </DropdownMenuItem>
@@ -460,9 +562,11 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
 
   const kolom = [
     { kunci: 'run', label: 'Nomor run', hp: 'judul', isi: (r) => <span className="font-medium">{r.run_number}</span> },
-    { kunci: 'periode', label: 'Periode', hp: 'keterangan', isi: (r) => <span className="text-sm md:whitespace-nowrap">{periodeLabel(r)}</span> },
+    { kunci: 'periode', label: 'Periode', hp: 'keterangan', isi: (r) => (
+      <div className="min-w-0"><p className="text-sm font-medium">{(labelGaji(r) || '').replace(/\s*\(.*\)$/, '') || periodeLabel(r)}</p>
+        <p className="text-xs text-muted-foreground">{periodeRingkas(r)} · {r.total_employees ?? 0} staf</p></div>) },
     { kunci: 'status', label: 'Status', isi: (r) => (
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-col items-start gap-1">
         <StatusBadge status={r.status} label={runStatusLabel(r.status)} />
         {r.status === 'finalized' && r.payment_status === 'paid' && <StatusBadge status="paid" label="Dibayar" />}
         {r.cancel_request?.status === 'pending' && <StatusBadge status="pending" label="Pembatalan diajukan" tone="warning" />}
@@ -472,29 +576,29 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
             <AlertTriangle className="h-3.5 w-3.5" />{r.warnings.length} peringatan
           </span>
         )}
+        {(r.gl_je_number || r.post_error) && <GLStatusBadge run={r} onNavigate={onNavigate} />}
       </div>) },
-    { kunci: 'karyawan', label: 'Karyawan', rata: 'kanan', isi: (r) => <span className="tabular-nums">{r.total_employees ?? '—'}</span> },
     { kunci: 'bruto', label: 'Bruto', rata: 'kanan', isi: (r) => <span className="tabular-nums">{fmtIDR(r.total_gross)}</span> },
-    { kunci: 'potongan', label: 'Potongan', rata: 'kanan', isi: (r) => <span className="tabular-nums">{fmtIDR(r.total_deductions)}</span> },
-    { kunci: 'bersih', label: 'Bersih', rata: 'kanan', isi: (r) => <span className="font-medium tabular-nums">{fmtIDR(r.total_net)}</span> },
-    { kunci: 'jurnal', label: 'Jurnal', isi: (r) => <GLStatusBadge run={r} onNavigate={onNavigate} /> },
+    { kunci: 'bersih', label: 'Bersih', rata: 'kanan', isi: (r) => (
+      <div><p className="font-medium tabular-nums">{fmtIDR(r.total_net)}</p>
+        <p className="text-xs text-muted-foreground tabular-nums">potongan {fmtIDR(r.total_deductions)}</p></div>) },
     { kunci: 'aksi', label: '', rata: 'kanan', hp: 'aksi', isi: (r) => (
       <div className="flex items-center justify-end gap-1 md:whitespace-nowrap">{aksiUtama(r)}{menuLain(r)}</div>) },
   ];
 
   const tutupBuat = () => { setCreating(false); setCreateInitial(null); setError(''); };
-  const lalu = lastMonthPeriodWIB();
+  const lalu = periodeGajiTerakhirWIB(new Date(), hariCutoff);
 
   return (
     <PageLayout testId="rahaza-payroll-run-page" title="Proses gaji"
-      subtitle="Buat run gaji per periode, hitung ulang, finalisasi, lalu catat pembayarannya."
+      subtitle="Buat proses gaji periode 26–25, ajukan ke Accounting, setujui final, lalu catat pembayarannya."
       actions={<>
         {/* Salin Bulan Lalu — 1-click period pre-fill */}
         <Button variant="outline" onClick={salinBulanLalu} data-testid="pr-copy-last-month"
-          title={`Buat run untuk periode bulan lalu (${formatTanggalID(lalu.from)} – ${formatTanggalID(lalu.to)})`}>
-          <Copy />Salin bulan lalu
+          title={`Buat proses ${labelPeriodeGaji(lalu.from, lalu.to)}`}>
+          <Copy />Periode gaji terakhir
         </Button>
-        <Button onClick={() => { setError(''); setCreateInitial(null); setCreating(true); }} data-testid="pr-create">
+        <Button onClick={() => { setError(''); setCreateInitial(periodeGajiTerakhirWIB(new Date(), hariCutoff)); setCreating(true); }} data-testid="pr-create">
           <Plus />Buat proses gaji
         </Button>
       </>}
@@ -524,6 +628,18 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
           data-testid="pr-refresh"><RefreshCw className={loading ? 'animate-spin' : ''} /></Button>
       </>}
       footer={baris.length > 10 && <PaginationLite page={page} totalPages={totalPages} total={total} onPageChange={setPage} />}
+      detail={viewing && (
+        <RunDetailPanel
+          data={viewing}
+          token={token}
+          aksi={<>{aksiUtama(viewing.run)}{menuLain(viewing.run)}</>}
+          onClose={() => setViewing(null)}
+          onRefresh={() => { openRun(viewing.run.id); refresh(); }}
+          onDownloadExcel={downloadRunExcel}
+          onVoidObligation={voidObligation}
+          onRecalc={recalcRun}
+        />
+      )}
     >
       {error && !creating && <Notice tone="danger" icon={AlertTriangle} title={error} testId="pr-error" />}
 
@@ -532,7 +648,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
       ) : (
         <TabelData kolom={kolom} baris={paged} onKlikBaris={(r) => openRun(r.id)} testId="pr-table"
           kosong={<EmptyState title={runs.length ? 'Tidak ada run dengan status ini' : 'Belum ada proses gaji'}
-            description={runs.length ? 'Pilih status lain.' : 'Tekan “Buat proses gaji” atau “Salin bulan lalu” untuk memulai.'} />} />
+            description={runs.length ? 'Pilih status lain.' : 'Tekan “Buat proses gaji” untuk memulai; periodenya otomatis cut-off absen terakhir (26–25).'} />} />
       )}
 
       {creating && (
@@ -542,17 +658,6 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
           token={token}
           initial={createInitial}
           galat={error}
-        />
-      )}
-      {viewing && (
-        <RunDetailModal
-          data={viewing}
-          token={token}
-          onClose={() => setViewing(null)}
-          onRefresh={() => { openRun(viewing.run.id); refresh(); }}
-          onDownloadExcel={downloadRunExcel}
-          onVoidObligation={voidObligation}
-          onRecalc={recalcRun}
         />
       )}
 
@@ -654,11 +759,32 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
         );
       })()}
 
-      {/* ── Finalisasi — 2026-11-06 (Tahap 2): dialog aplikasi + alasan pengecualian pemisahan tugas ── */}
+      {/* ── Cek gaji (Accounting) / Kembalikan dengan alasan — 30 Nov 2026 ── */}
+      <FormPopup open={!!alurDialog} onClose={() => setAlurDialog(null)} ukuran="pendek" onSimpan={simpanAlur} menyimpan={paying}
+        testId="alur-dialog" bisaSimpan={alurDialog?.jenis === 'check' || !!alurTeks.trim()}
+        labelSimpan={alurDialog?.jenis === 'check' ? 'Tandai sudah dicek' : 'Kembalikan'}
+        judul={alurDialog?.jenis === 'check' ? `Cek gaji ${alurDialog?.run?.run_number || ''}`
+          : `Kembalikan ${alurDialog?.run?.run_number || ''} ke ${alurDialog?.run?.status === 'checked' ? 'Diajukan' : 'Draf'}`}
+        keterangan={alurDialog?.jenis === 'check'
+          ? 'Cocokkan total, nilai transfer per staf, kasbon, dan peringatan. Sesudah dicek, gaji menunggu persetujuan final pemilik.'
+          : 'Alasan dikirim ke langkah sebelumnya supaya tahu yang harus diperbaiki.'}>
+        <Isian label={alurDialog?.jenis === 'check' ? 'Catatan (opsional)' : 'Alasan'} wajib={alurDialog?.jenis === 'return'}>
+          <Textarea value={alurTeks} onChange={e => setAlurTeks(e.target.value)} rows={3} data-testid="alur-teks"
+            placeholder={alurDialog?.jenis === 'check' ? 'Mis. cocok dengan rekap absen dan rekening koran' : 'Mis. lembur tanggal 3 belum disetujui'} />
+        </Isian>
+        {alurDialog?.jenis === 'check' && (
+          <Isian label="Alasan pengecualian" petunjuk="Hanya admin/owner yang membuat atau mengajukan proses gaji ini sendiri.">
+            <Input value={alurAlasanSod} onChange={e => setAlurAlasanSod(e.target.value)} data-testid="alur-override"
+              placeholder="Kosongkan bila Anda bukan pembuat/pengaju" />
+          </Isian>
+        )}
+      </FormPopup>
+
+      {/* ── Setujui final (pemilik) — dulu "Finalisasi"; 2026-11-06: alasan pengecualian pemisahan tugas ── */}
       <FormPopup open={!!finalizeDialog} onClose={() => setFinalizeDialog(null)} ukuran="pendek" onSimpan={submitFinalize}
-        menyimpan={paying} labelSimpan="Finalisasi" testId="finalize-dialog"
-        judul={`Finalisasi ${finalizeDialog?.run_number || 'run gaji'}`}
-        keterangan="Jurnal gaji dibuat dan absensi periode ini dikunci. Sesudahnya slip tidak bisa diubah; koreksi absen masuk run berikutnya. Finalisasi harus oleh pengguna lain dari pembuat run.">
+        menyimpan={paying} labelSimpan="Setujui final" testId="finalize-dialog"
+        judul={`Setujui gaji ${finalizeDialog?.run_number || ''} (final)`}
+        keterangan="Jurnal beban gaji dibuat bertanggal akhir periode dan absensi periode ini dikunci. Sesudahnya slip tidak bisa diubah; koreksi absen masuk proses gaji berikutnya. Pembatalan sesudah final lewat Batalkan (diajukan HR, disetujui Keuangan).">
         <Isian label="Alasan pengecualian" petunjuk="Hanya admin/owner yang membuat run ini sendiri.">
           <Input value={overrideReason} onChange={e => setOverrideReason(e.target.value)}
             placeholder="Kosongkan bila Anda bukan pembuat run" data-testid="finalize-override-reason" />
@@ -669,9 +795,10 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
 }
 
 function CreateRunModal({ onClose, onCreate, token, initial, galat }) {
-  const today = todayWIB(); // 2026-11-02: tanggal WIB (No.54(a)), bukan UTC
-  const defaultFrom = initial?.from || (today.slice(0, 7) + '-01');
-  const defaultTo = initial?.to || today;
+  // 30 Nov 2026: bawaan = periode gaji terakhir 26–25 (dulu tgl 1 s/d hari ini); tanggal WIB.
+  const bawaan = initial || periodeGajiTerakhirWIB();
+  const defaultFrom = bawaan.from;
+  const defaultTo = bawaan.to;
   const [from, setFrom] = useState(defaultFrom);
   const [to, setTo] = useState(defaultTo);
   const [notes, setNotes] = useState('');
@@ -702,8 +829,7 @@ function CreateRunModal({ onClose, onCreate, token, initial, galat }) {
     <FormPopup open onClose={onClose} ukuran="pendek" onSimpan={simpan} menyimpan={menyimpan} labelSimpan="Buat run"
       bisaSimpan={!!from && !!to} galat={galat} testId="pr-create-form"
       judul="Buat proses gaji baru"
-      keterangan={initial ? 'Periode bulan lalu sudah terisi. Run menghitung slip untuk semua karyawan dengan profil gaji aktif.'
-        : 'Run menghitung slip untuk semua karyawan dengan profil gaji aktif.'}>
+      keterangan={`${labelPeriodeGaji(from, to) || 'Periode gaji'} · menghitung slip semua karyawan dengan profil gaji aktif. Periode bawaan = cut-off absen terakhir.`}>
       <div className="grid gap-4 sm:grid-cols-2">
         <Isian label="Periode dari" wajib>
           <DatePicker value={from} onChange={gantiPeriode(setFrom)} max={to || undefined} bolehKosong={false} testId="pr-create-from" />
@@ -760,7 +886,36 @@ const slipLembur = (s) => s.overtime_amount ?? s.overtime_pay;
 const slipPotongan = (s) => s.deductions_total ?? s.total_deductions;
 const slipBersih = (s) => s.net_pay ?? s.net_salary;
 
-function RunDetailModal({ data, token, onClose, onRefresh, onDownloadExcel, onVoidObligation, onRecalc }) {
+/** Langkah alur gaji (30 Nov 2026) + siapa yang mengerjakannya (`run.alur`). */
+function LangkahAlur({ run }) {
+  const idx = run.status === 'cancelled' ? -1
+    : run.status === 'finalized' && run.payment_status === 'paid' ? 4 : ALUR.findIndex(([k]) => k === run.status);
+  const oleh = {
+    submitted: run.submitted_by_name, checked: run.checked_by_name, finalized: run.finalized_by_name,
+    paid: run.payment_status === 'paid' ? run.paid_by_name : '',
+  };
+  return (
+    <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid="pr-alur" aria-label="Alur gaji">
+      {ALUR.map(([k, l], i) => (
+        <li key={k} className={cn('inline-flex items-center gap-1',
+          i < idx ? 'text-[hsl(var(--success-text))]' : i === idx ? 'font-semibold text-foreground' : 'text-muted-foreground')}>
+          {i <= idx ? <CheckCircle className="h-4 w-4" /> : <span className="inline-block h-2 w-2 rounded-full bg-muted-foreground/40" />}
+          <span title={oleh[k] ? `oleh ${oleh[k]}` : undefined}>{l}</span>
+          {i < ALUR.length - 1 && <span className="ml-1 text-muted-foreground" aria-hidden="true">→</span>}
+        </li>
+      ))}
+      {run.status === 'cancelled' && <li><StatusBadge status="cancelled" label="Dibatalkan" /></li>}
+    </ol>
+  );
+}
+
+const tidakMasuk = (s) => {
+  const a = s.attendance_summary || {};
+  return Number(a.alpa || 0) + Number(a.tidak_dibayar || 0) + Number(a.cuti_dibayar || 0);
+};
+const angkaHari = (v) => (Number(v || 0) ? Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 }) : '—');
+
+function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel, onVoidObligation, onRecalc }) {
   const run = data.run;
   const payslips = data.payslips || [];
   // 2026-11-09 (Q8, keputusan owner): Keuangan hanya total run + nilai transfer per karyawan (tanpa komponen slip).
@@ -768,9 +923,20 @@ function RunDetailModal({ data, token, onClose, onRefresh, onDownloadExcel, onVo
   const transfers = data.transfers || [];
   const jumlahSlip = rincianTersembunyi ? transfers.length : payslips.length;
   const locked = run.status !== 'draft';
+  const bisaTandai = run.status === 'draft' || run.status === 'submitted';
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   const [dlSlipId, setDlSlipId] = useState(null);
   const [dlAllLoading, setDlAllLoading] = useState(false);
+  const [terbuka, setTerbuka] = useState(null);
+  const panelRef = useRef(null);
+  useEffect(() => { panelRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }); }, [run.id]);
+  const jumlahDicek = payslips.filter(s => s.dicek).length;
+  const terakhir = (run.alur || []).slice(-1)[0];
+  const kembali = terakhir && terakhir.langkah === 'dikembalikan' ? terakhir : null;   // diajukan ulang → hilang
+  const ringkasan = data.ringkasan || null;
+  // Hari tanpa catatan sudah tampil di panelnya sendiri + tanda per staf → tidak diulang di daftar peringatan.
+  const peringatan = (run.warnings || []).filter(w => w.type !== 'attendance_missing');
+  const [semuaPeringatan, setSemuaPeringatan] = useState(false);
 
   // 2026-11-02 (K34): payload = { earning_adjustment, deduction, deduction_overrides, notes } — alasan wajib.
   const saveAdjustment = async (slipId, payload) => {
@@ -795,6 +961,15 @@ function RunDetailModal({ data, token, onClose, onRefresh, onDownloadExcel, onVo
       toast.error(`Gagal menyimpan penyesuaian: ${e.message}`);
       return false;
     }
+  };
+
+  // 30 Nov 2026: tanda "sudah dicek" per staf (HR) — bantu kerja, tidak mengubah angka.
+  const tandaiDicek = async (slip, dicek) => {
+    const r = await fetch(`/api/rahaza/payroll-runs/${run.id}/payslips/${slip.id}/checked`, {
+      method: 'POST', headers, body: JSON.stringify({ dicek }),
+    });
+    if (r.ok) onRefresh();
+    else toast.error(await errDetail(r, `Gagal menandai (HTTP ${r.status})`));
   };
 
   const downloadSlipPdf = async (slip) => {
@@ -826,140 +1001,223 @@ function RunDetailModal({ data, token, onClose, onRefresh, onDownloadExcel, onVo
     } finally { setDlAllLoading(false); }
   };
 
-  /* Payslips table
-     FASE 20 — kolom di sini DULU membaca skema payslip LAMA (`base_salary`, `transport_allowance`, …,
-     `net_salary`). TIDAK SATU PUN field itu dihasilkan `_compute_payslip_for_employee()`, yang menulis
-     `earnings_total`, `allowance_total`, `overtime_amount`, `gross_pay`, `deductions_total`, `net_pay`.
-     Fallback ke nama lama dipertahankan (backend sendiri melakukannya) supaya payslip lama tetap tampil. */
+  /* Daftar staf (30 Nov 2026): kolom kehadiran + angka gaji + tanda dicek/tanpa catatan; klik baris = rincian gaji
+     dan linimasa di bawah barisnya. FASE 20: fallback ke nama field slip lama tetap (slipUpah dkk.). */
   const kolomSlip = [
-    { kunci: 'karyawan', label: 'Karyawan', hp: 'judul', isi: (s) => (
-      <div className="min-w-0"><p className="font-medium">{s.employee_name}</p><p className="text-xs text-muted-foreground">{s.employee_code}</p></div>) },
-    { kunci: 'upah', label: 'Upah', rata: 'kanan', isi: (s) => <span className="tabular-nums">{fmtIDR(slipUpah(s))}</span> },
-    { kunci: 'tunjangan', label: 'Tunjangan', rata: 'kanan', isi: (s) => <span className="tabular-nums">{fmtIDR(slipTunjangan(s))}</span> },
-    { kunci: 'lembur', label: 'Lembur', rata: 'kanan', isi: (s) => <span className="tabular-nums">{fmtIDR(slipLembur(s))}</span> },
-    { kunci: 'bruto', label: 'Bruto', rata: 'kanan', isi: (s) => <span className="tabular-nums">{fmtIDR(s.gross_pay)}</span> },
-    { kunci: 'potongan', label: 'Potongan', rata: 'kanan', isi: (s) => <span className="tabular-nums">{fmtIDR(slipPotongan(s))}</span> },
+    { kunci: 'karyawan', label: 'Staf', hp: 'judul', isi: (s) => (
+      <div className="min-w-0">
+        <p className="font-medium">{s.employee_name}</p>
+        <p className="text-xs text-muted-foreground">{s.employee_code}</p>
+        {hariTanpaCatatan(s).length > 0 && (
+          <p className="text-xs text-[hsl(var(--warning-text))]">{hariTanpaCatatan(s).length} hari tanpa catatan</p>
+        )}
+      </div>) },
+    { kunci: 'kehadiran', label: 'Kehadiran', isi: (s) => (
+      <div className="text-sm tabular-nums" data-testid={`pr-hadir-${s.employee_code}`}>
+        <p>{angkaHari(s.days_hadir)} hadir{tidakMasuk(s) ? ` · ${angkaHari(tidakMasuk(s))} tidak masuk` : ''}</p>
+        {(s.days_late > 0 || Number(s.overtime_hours || 0) > 0) && (
+          <p className="text-xs text-muted-foreground">
+            {[s.days_late > 0 && `telat ${s.days_late}× (${s.late_minutes || 0} mnt)`,
+              Number(s.overtime_hours || 0) > 0 && `lembur ${s.overtime_hours} jam`].filter(Boolean).join(' · ')}
+          </p>
+        )}
+      </div>) },
+    { kunci: 'bruto', label: 'Bruto · potongan', rata: 'kanan', isi: (s) => (
+      <div className="tabular-nums"><p>{fmtIDR(s.gross_pay)}</p>
+        <p className="text-xs text-[hsl(var(--danger-text))]">{Number(slipPotongan(s) || 0) ? `− ${fmtIDR(slipPotongan(s))}` : '—'}</p></div>) },
     { kunci: 'bersih', label: 'Bersih', rata: 'kanan', isi: (s) => <span className="font-semibold tabular-nums">{fmtIDR(slipBersih(s))}</span> },
-    { kunci: 'slip', label: 'Slip', rata: 'tengah', hp: 'aksi', isi: (s) => (
-      <Button variant="outline" size="icon-sm" onClick={() => downloadSlipPdf(s)} disabled={dlSlipId === s.id}
-        data-testid={`pr-pdf-slip-${s.employee_code}`} title={`Unduh slip PDF ${s.employee_name}`} aria-label={`Unduh slip PDF ${s.employee_name}`}>
-        {dlSlipId === s.id ? <RefreshCw className="animate-spin" /> : <FileText />}
-      </Button>) },
-    ...(!locked ? [{ kunci: 'adj', label: 'Penyesuaian', hp: 'aksi', isi: (s) => <AdjustCell slip={s} onSave={saveAdjustment} /> }] : []),
+    { kunci: 'dicek', label: 'Dicek', rata: 'tengah', hp: 'aksi', isi: (s) => (bisaTandai ? (
+      <Checkbox checked={!!s.dicek} onCheckedChange={(v) => tandaiDicek(s, !!v)} data-testid={`pr-dicek-${s.employee_code}`}
+        title={s.dicek ? `Dicek ${s.dicek_oleh_nama || ''}` : 'Tandai sudah dicek'} aria-label={`Sudah dicek: ${s.employee_name}`} />
+    ) : (s.dicek ? <CheckCircle className="mx-auto h-4 w-4 text-[hsl(var(--success-text))]" aria-label="Sudah dicek" /> : null)) },
+    { kunci: 'slip', label: 'Slip', rata: 'kanan', hp: 'aksi', isi: (s) => (
+      <div className="flex items-center justify-end gap-2">
+        {!locked && <AdjustCell slip={s} onSave={saveAdjustment} />}
+        <Button variant="outline" size="icon-sm" onClick={() => downloadSlipPdf(s)} disabled={dlSlipId === s.id}
+          data-testid={`pr-pdf-slip-${s.employee_code}`} title={`Unduh slip PDF ${s.employee_name}`} aria-label={`Unduh slip PDF ${s.employee_name}`}>
+          {dlSlipId === s.id ? <RefreshCw className="animate-spin" /> : <FileText />}
+        </Button>
+      </div>) },
   ];
 
   return (
-    <DetailPopup open onClose={onClose} judul={run.run_number} testId="pr-detail"
-      status={<StatusBadge status={run.status} label={runStatusLabel(run.status)} />}
-      keterangan={`${periodeLabel(run)} · ${jumlahSlip} slip gaji`}
-      aksi={<>
-        {run.status === 'draft' && onRecalc && (
-          <Button variant="outline" size="sm" onClick={() => onRecalc(run.id)} data-testid="pr-detail-recalc"
-            title="Hitung ulang dari absensi, profil gaji, dan pengaturan terkini; penyesuaian manual tetap">
-            <RotateCcw />Hitung ulang
-          </Button>
-        )}
-        <Button variant="outline" size="sm" onClick={() => onDownloadExcel(run.id, run.run_number)} data-testid="pr-download-excel"
-          title={rincianTersembunyi ? 'Unduh Excel data transfer bank' : 'Unduh Excel: rekap, slip per karyawan, dan data transfer bank'}>
-          <FileText />{rincianTersembunyi ? 'Excel transfer bank' : <>Excel rekap &amp; bank</>}
-        </Button>
-        {!rincianTersembunyi && (
-          <Button variant="outline" size="sm" onClick={downloadAllPdf} disabled={dlAllLoading} data-testid="pr-download-all-pdf"
-            title="Unduh PDF semua slip gaji dalam satu berkas">
-            {dlAllLoading ? <RefreshCw className="animate-spin" /> : <FilesIcon />}
-            {dlAllLoading ? 'Menyiapkan…' : 'PDF semua slip'}
-          </Button>
-        )}
-      </>}>
-      {/* Ringkasan = total yang tersimpan di run (sama dengan baris di daftar Proses gaji) */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <StatTile label="Total bruto" value={fmtIDR(run.total_gross)} sub={`Jumlah bruto ${jumlahSlip} slip`} />
-        <StatTile label="Potongan" value={fmtIDR(run.total_deductions)} sub="BPJS, PPh21, kasbon, keterlambatan, dan potongan manual" />
-        <StatTile label="Gaji bersih" value={fmtIDR(run.total_net)} accent="success" sub="Yang dibayarkan ke karyawan" />
-      </div>
-
-      {/* 2026-11-02 (K24): peringatan lembur bertarif 0 */}
-      {(run.warnings || []).length > 0 && (
-        <Notice tone="warning" icon={AlertTriangle} title={`${run.warnings.length} peringatan — periksa sebelum finalisasi`} testId="run-warnings">
-          <ul className="space-y-0.5">
-            {run.warnings.map((w, i) => <li key={`${w.employee_id}-${w.type}-${i}`}><strong>{w.employee_name}</strong> — {w.message}</li>)}
-          </ul>
-        </Notice>
-      )}
-
-      {/* 2026-11-02 (K22/K34): status pembayaran BPJS per lembaga & PPh21 (void diperlukan sebelum batal run) */}
-      {run.status !== 'draft' && (
-        <dl className="divide-y divide-[var(--glass-border)]" data-testid="run-obligations">
-          {run.bpjs_employer_totals && (
-            <BarisDetail label="Iuran BPJS perusahaan">
-              <span className="tabular-nums">{fmtIDR(run.bpjs_employer_totals.total)}</span>{' '}
-              <span className="text-muted-foreground">{run.bpjs_employer_journal ? '(dijurnal)' : '(tidak dijurnal — saklar mati)'}</span>
-            </BarisDetail>
-          )}
-          {BPJS_AGENCIES.map(([ag, lbl]) => bpjsPaid(run, ag) && (
-            <BarisDetail key={ag} label={lbl}>
-              <span className="text-[hsl(var(--success-text))]">Dibayar · {run.bpjs_payments[ag].je_number}</span>
-              {run.status === 'finalized' && (
-                <Button variant="link" size="sm" className="ml-2 h-auto p-0" onClick={() => onVoidObligation(run, 'bpjs', ag)}>Batalkan pembayaran</Button>
-              )}
-            </BarisDetail>
-          ))}
-          {run.pph21_payment_status === 'paid' && (
-            <BarisDetail label="PPh21">
-              <span className="text-[hsl(var(--success-text))]">Dibayar · {run.pph21_payment_je}</span>
-              {run.status === 'finalized' && (
-                <Button variant="link" size="sm" className="ml-2 h-auto p-0" onClick={() => onVoidObligation(run, 'pph21')}>Batalkan pembayaran</Button>
-              )}
-            </BarisDetail>
-          )}
-          {run.status === 'cancelled' && (
-            <BarisDetail label="Dibatalkan">
-              <span className="text-[hsl(var(--danger-text))]">{run.cancelled_by_name}: {run.cancel_reason}</span>
-              {(run.cancel_reversal_jes || []).length > 0 && (
-                <span className="block text-muted-foreground">Jurnal pembalik: {(run.cancel_reversal_jes || []).map(j => j.reversal).join(', ')}</span>
-              )}
-            </BarisDetail>
-          )}
-        </dl>
-      )}
-
-      {rincianTersembunyi && (
-        <div className="space-y-2">
-          <Notice tone="info" icon={ShieldAlert} title="Rincian slip khusus penggajian" testId="pr-transfer-notice">
-            Peran Anda melihat total dan nilai transfer per karyawan. Rincian komponen gaji hanya untuk owner, admin, dan HR penggajian.
+    <div ref={panelRef} className="scroll-mt-4">
+      <DetailPanel testId="pr-detail"
+        title={`${run.run_number} · ${labelGaji(run) || periodeLabel(run)}`}
+        description={`${periodeLabel(run)} · ${jumlahSlip} slip gaji · ${runStatusLabel(run.status)}`}
+        actions={<>
+          {aksi}
+          <Button variant="outline" size="icon" onClick={onClose} title="Tutup rincian" aria-label="Tutup rincian"
+            data-testid="pr-detail-close"><X /></Button>
+        </>}>
+        <LangkahAlur run={run} />
+        {kembali && BELUM_FINAL.includes(run.status) && (
+          <Notice tone="warning" icon={Undo2} testId="pr-dikembalikan"
+            title={`Dikembalikan oleh ${kembali.oleh_nama || '—'} ke ${runStatusLabel(kembali.ke)}`}>
+            {kembali.alasan}
           </Notice>
-          <TabelData baris={transfers} kunci={(t) => t.id || t.employee_id} testId="pr-transfers"
-            kolom={[
-              { kunci: 'karyawan', label: 'Karyawan', hp: 'judul', isi: (t) => (
-                <div className="min-w-0"><p className="font-medium">{t.employee_name}</p><p className="text-xs text-muted-foreground">{t.employee_code}</p></div>) },
-              { kunci: 'bank', label: 'Bank', isi: (t) => t.bank_name || '—' },
-              { kunci: 'rekening', label: 'No. rekening', isi: (t) => <span className="tabular-nums">{t.bank_account_number || '—'}</span> },
-              { kunci: 'bersih', label: 'Gaji bersih', rata: 'kanan', isi: (t) => <span className="font-semibold tabular-nums">{fmtIDR(t.net_pay)}</span> },
-            ]}
-            kosong={<EmptyState title="Belum ada data transfer" description="Run ini tidak berisi slip gaji." />} />
-        </div>
-      )}
+        )}
+        {run.checked_note && run.status === 'checked' && (
+          <p className="text-sm text-muted-foreground">Catatan Accounting: {run.checked_note}</p>
+        )}
 
-      {!rincianTersembunyi && <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm font-medium text-foreground">Slip gaji ({payslips.length})</p>
-          <TombolUnduh namaBerkas={`slip-gaji-${run.run_number}`} namaLembar="Slip gaji" baris={payslips} testId="pr-slip-unduh"
-            kolom={[
-              { label: 'Kode karyawan', nilai: (s) => s.employee_code || '' },
-              { label: 'Nama', nilai: (s) => s.employee_name || '' },
-              { label: 'Upah (Rp)', nilai: (s) => Number(slipUpah(s) || 0) },
-              { label: 'Tunjangan (Rp)', nilai: (s) => Number(slipTunjangan(s) || 0) },
-              { label: 'Lembur (Rp)', nilai: (s) => Number(slipLembur(s) || 0) },
-              { label: 'Bruto (Rp)', nilai: (s) => Number(s.gross_pay || 0) },
-              { label: 'Potongan (Rp)', nilai: (s) => Number(slipPotongan(s) || 0) },
-              { label: 'Bersih (Rp)', nilai: (s) => Number(slipBersih(s) || 0) },
-              { label: 'Alasan penyesuaian', nilai: (s) => s.adjustment_notes || '' },
-            ]} />
+        {/* Ringkasan = total yang tersimpan di run (sama dengan baris di daftar Proses gaji) */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <StatTile label="Total bruto" value={fmtIDR(run.total_gross)} sub={`Jumlah bruto ${jumlahSlip} slip`} />
+          <StatTile label="Potongan" value={fmtIDR(run.total_deductions)} sub="Terlambat, tidak masuk, BPJS, PPh 21, kasbon, manual" />
+          <StatTile label="Gaji bersih" value={fmtIDR(run.total_net)} accent="success" sub="Yang dibayarkan ke karyawan" />
         </div>
-        <TabelData kolom={kolomSlip} baris={payslips} testId="pr-slips"
-          kosong={<EmptyState title="Belum ada slip gaji" description="Run ini tidak berisi slip. Periksa profil gaji karyawan lalu hitung ulang." />} />
-      </div>}
-    </DetailPopup>
+
+        {/* 2026-11-02 (K24): peringatan lembur bertarif 0 */}
+        {peringatan.length > 0 && (
+          <Notice tone="warning" icon={AlertTriangle} title={`${peringatan.length} peringatan — periksa sebelum diajukan`} testId="run-warnings">
+            <ul className="space-y-0.5">
+              {(semuaPeringatan ? peringatan : peringatan.slice(0, 5)).map((w, i) => (
+                <li key={`${w.employee_id}-${w.type}-${i}`}><strong>{w.employee_name}</strong> — {w.message}</li>))}
+            </ul>
+            {peringatan.length > 5 && (
+              <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setSemuaPeringatan(v => !v)}
+                data-testid="run-warnings-semua">
+                {semuaPeringatan ? 'Tampilkan 5 saja' : `Tampilkan ${peringatan.length - 5} peringatan lainnya`}
+              </Button>
+            )}
+          </Notice>
+        )}
+
+        {/* 2026-11-02 (K22/K34): status pembayaran BPJS per lembaga & PPh21 (void diperlukan sebelum batal run) */}
+        {!BELUM_FINAL.includes(run.status) && (
+          <dl className="divide-y divide-[var(--glass-border)]" data-testid="run-obligations">
+            {run.bpjs_employer_totals && (
+              <BarisDetail label="Iuran BPJS perusahaan">
+                <span className="tabular-nums">{fmtIDR(run.bpjs_employer_totals.total)}</span>{' '}
+                <span className="text-muted-foreground">{run.bpjs_employer_journal ? '(dijurnal)' : '(tidak dijurnal — saklar mati)'}</span>
+              </BarisDetail>
+            )}
+            {BPJS_AGENCIES.map(([ag, lbl]) => bpjsPaid(run, ag) && (
+              <BarisDetail key={ag} label={lbl}>
+                <span className="text-[hsl(var(--success-text))]">Dibayar · {run.bpjs_payments[ag].je_number}</span>
+                {run.status === 'finalized' && (
+                  <Button variant="link" size="sm" className="ml-2 h-auto p-0" onClick={() => onVoidObligation(run, 'bpjs', ag)}>Batalkan pembayaran</Button>
+                )}
+              </BarisDetail>
+            ))}
+            {run.pph21_payment_status === 'paid' && (
+              <BarisDetail label="PPh21">
+                <span className="text-[hsl(var(--success-text))]">Dibayar · {run.pph21_payment_je}</span>
+                {run.status === 'finalized' && (
+                  <Button variant="link" size="sm" className="ml-2 h-auto p-0" onClick={() => onVoidObligation(run, 'pph21')}>Batalkan pembayaran</Button>
+                )}
+              </BarisDetail>
+            )}
+            {run.status === 'cancelled' && (
+              <BarisDetail label="Dibatalkan">
+                <span className="text-[hsl(var(--danger-text))]">{run.cancelled_by_name}: {run.cancel_reason}</span>
+                {(run.cancel_reversal_jes || []).length > 0 && (
+                  <span className="block text-muted-foreground">Jurnal pembalik: {(run.cancel_reversal_jes || []).map(j => j.reversal).join(', ')}</span>
+                )}
+              </BarisDetail>
+            )}
+          </dl>
+        )}
+
+        {rincianTersembunyi && (
+          <div className="space-y-2">
+            <Notice tone="info" icon={ShieldAlert} title="Rincian slip khusus penggajian" testId="pr-transfer-notice">
+              Peran Anda melihat total per komponen, kasbon, dan nilai transfer per karyawan. Rincian gaji per orang dan linimasa hanya untuk owner, admin, dan HR penggajian.
+            </Notice>
+            {ringkasan && (
+              <dl className="grid gap-x-6 sm:grid-cols-2" data-testid="pr-ringkasan-komponen">
+                <div className="divide-y divide-[var(--glass-border)]">
+                  <BarisDetail label="Upah"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan?.upah)}</span></BarisDetail>
+                  <BarisDetail label="Tunjangan"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan?.tunjangan)}</span></BarisDetail>
+                  <BarisDetail label="Lembur"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan?.lembur)}</span></BarisDetail>
+                  {Number(ringkasan.pendapatan?.penyesuaian || 0) !== 0 && (
+                    <BarisDetail label="Penyesuaian pendapatan"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan.penyesuaian)}</span></BarisDetail>)}
+                  <BarisDetail label="Bruto"><span className="font-semibold tabular-nums">{fmtIDR(ringkasan.bruto)}</span></BarisDetail>
+                </div>
+                <div className="divide-y divide-[var(--glass-border)]">
+                  {Object.entries(ringkasan.potongan?.by_type || {}).filter(([, v]) => Number(v)).map(([k, v]) => (
+                    <BarisDetail key={k} label={LABEL_POTONGAN[k] || 'Potongan lain'}><span className="tabular-nums">− {fmtIDR(v)}</span></BarisDetail>))}
+                  <BarisDetail label="Gaji bersih"><span className="font-semibold tabular-nums">{fmtIDR(ringkasan.bersih)}</span></BarisDetail>
+                </div>
+              </dl>
+            )}
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={() => onDownloadExcel(run.id, run.run_number)} data-testid="pr-download-excel">
+                <FileText />Excel transfer bank
+              </Button>
+            </div>
+            <TabelData baris={transfers} kunci={(t) => t.id || t.employee_id} testId="pr-transfers"
+              kolom={[
+                { kunci: 'karyawan', label: 'Karyawan', hp: 'judul', isi: (t) => (
+                  <div className="min-w-0"><p className="font-medium">{t.employee_name}</p><p className="text-xs text-muted-foreground">{t.employee_code}</p></div>) },
+                { kunci: 'bank', label: 'Bank', isi: (t) => t.bank_name || '—' },
+                { kunci: 'rekening', label: 'No. rekening', isi: (t) => <span className="tabular-nums">{t.bank_account_number || '—'}</span> },
+                { kunci: 'kasbon', label: 'Kasbon dipotong', rata: 'kanan', isi: (t) => <span className="tabular-nums">{Number(t.kasbon || 0) ? fmtIDR(t.kasbon) : '—'}</span> },
+                { kunci: 'bersih', label: 'Gaji bersih (transfer)', rata: 'kanan', isi: (t) => <span className="font-semibold tabular-nums">{fmtIDR(t.net_pay)}</span> },
+              ]}
+              kosong={<EmptyState title="Belum ada data transfer" description="Run ini tidak berisi slip gaji." />} />
+          </div>
+        )}
+
+        {!rincianTersembunyi && run.status === 'draft' && (
+          <HariTanpaCatatanPanel payslips={payslips} token={token} bisaUbah onSelesai={() => onRecalc(run.id)} />
+        )}
+
+        {!rincianTersembunyi && <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-medium text-foreground">
+              Gaji per staf ({payslips.length}){payslips.length > 0 && (bisaTandai || jumlahDicek > 0) && ` · ${jumlahDicek} sudah dicek`}
+              <span className="block text-xs font-normal text-muted-foreground">Klik staf untuk rincian gaji dan linimasa harian.</span>
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {run.status === 'draft' && onRecalc && (
+                <Button variant="outline" size="sm" onClick={() => onRecalc(run.id)} data-testid="pr-detail-recalc"
+                  title="Hitung ulang dari absensi, profil gaji, dan aturan terkini; penyesuaian manual tetap">
+                  <RotateCcw />Hitung ulang
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={() => onDownloadExcel(run.id, run.run_number)} data-testid="pr-download-excel"
+                title="Unduh Excel: rekap, slip per karyawan, dan data transfer bank">
+                <FileText />Excel rekap &amp; bank
+              </Button>
+              <Button variant="outline" size="sm" onClick={downloadAllPdf} disabled={dlAllLoading} data-testid="pr-download-all-pdf"
+                title="Unduh PDF semua slip gaji dalam satu berkas">
+                {dlAllLoading ? <RefreshCw className="animate-spin" /> : <FilesIcon />}
+                {dlAllLoading ? 'Menyiapkan…' : 'PDF semua slip'}
+              </Button>
+              <TombolUnduh namaBerkas={`slip-gaji-${run.run_number}`} namaLembar="Slip gaji" baris={payslips} testId="pr-slip-unduh"
+                kolom={[
+                  { label: 'Kode karyawan', nilai: (s) => s.employee_code || '' },
+                  { label: 'Nama', nilai: (s) => s.employee_name || '' },
+                  { label: 'Hari hadir', nilai: (s) => Number(s.days_hadir || 0) },
+                  { label: 'Hari telat', nilai: (s) => Number(s.days_late || 0) },
+                  { label: 'Menit telat', nilai: (s) => Number(s.late_minutes || 0) },
+                  { label: 'Hari tidak masuk', nilai: (s) => tidakMasuk(s) },
+                  { label: 'Jam lembur', nilai: (s) => Number(s.overtime_hours || 0) },
+                  { label: 'Upah (Rp)', nilai: (s) => Number(slipUpah(s) || 0) },
+                  { label: 'Tunjangan (Rp)', nilai: (s) => Number(slipTunjangan(s) || 0) },
+                  { label: 'Lembur (Rp)', nilai: (s) => Number(slipLembur(s) || 0) },
+                  { label: 'Bruto (Rp)', nilai: (s) => Number(s.gross_pay || 0) },
+                  { label: 'Potongan (Rp)', nilai: (s) => Number(slipPotongan(s) || 0) },
+                  { label: 'Bersih (Rp)', nilai: (s) => Number(slipBersih(s) || 0) },
+                  { label: 'Sudah dicek', nilai: (s) => (s.dicek ? 'Ya' : '') },
+                  { label: 'Alasan penyesuaian', nilai: (s) => s.adjustment_notes || '' },
+                ]} />
+            </div>
+          </div>
+          <TabelData kolom={kolomSlip} baris={payslips} testId="pr-slips"
+            onKlikBaris={(s) => setTerbuka(t => (t === s.id ? null : s.id))}
+            rincian={(s) => (terbuka === s.id ? (
+              <div className="grid gap-4 lg:grid-cols-2" data-testid={`pr-rincian-${s.employee_code}`}>
+                <RincianGajiStaf slip={s} />
+                <LinimasaGaji slip={s} />
+              </div>
+            ) : null)}
+            kosong={<EmptyState title="Belum ada slip gaji" description="Run ini tidak berisi slip. Periksa profil gaji karyawan lalu hitung ulang." />} />
+        </div>}
+      </DetailPanel>
+    </div>
   );
 }
 

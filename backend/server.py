@@ -575,6 +575,7 @@ from routes.rahaza_attendance_sessions import router as rahaza_attendance_sessio
 from routes.rahaza_attendance_permits import router as rahaza_attendance_permits_router
 from routes.rahaza_payroll_allowances import router as rahaza_payroll_allowances_router
 from routes.rahaza_payroll_settings import router as rahaza_payroll_settings_router
+from routes.rahaza_payroll_aturan import router as rahaza_payroll_aturan_router  # 30 Nov 2026: aturan kehadiran & potongan
 from routes.rahaza_payroll_profiles import router as rahaza_payroll_profiles_router
 from routes.rahaza_payroll_runs import router as rahaza_payroll_runs_router
 from routes.rahaza_payroll_payslips import router as rahaza_payroll_payslips_router
@@ -763,6 +764,7 @@ app.include_router(rahaza_attendance_sessions_router, dependencies=_DENY_EXTERNA
 app.include_router(rahaza_attendance_permits_router, dependencies=_DENY_EXTERNAL)  # FASE 16: persetujuan izin + export rekap
 app.include_router(rahaza_payroll_allowances_router, dependencies=_DENY_EXTERNAL_AND_MKT)
 app.include_router(rahaza_payroll_settings_router, dependencies=_DENY_EXTERNAL_AND_MKT)  # FASE 15: aturan potongan terlambat & bonus kehadiran
+app.include_router(rahaza_payroll_aturan_router, dependencies=_DENY_EXTERNAL_AND_MKT)  # 30 Nov 2026: aturan kehadiran & potongan per kelompok
 app.include_router(rahaza_payroll_profiles_router, dependencies=_DENY_EXTERNAL_AND_MKT)
 app.include_router(rahaza_payroll_runs_router, dependencies=_DENY_EXTERNAL_AND_MKT)
 app.include_router(rahaza_payroll_payslips_router, dependencies=_PAYSLIPS_GUARD)  # 2026-11-02: PDF slip sendiri utk peran marketing

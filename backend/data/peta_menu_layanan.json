@@ -4133,6 +4133,10 @@
    "/api/rahaza"
   ],
   [
+   "POST",
+   "/api/rahaza/attendance/bulk"
+  ],
+  [
    "GET",
    "/api/rahaza/employees"
   ],
@@ -4155,6 +4159,26 @@
   [
    "PUT",
    "/api/rahaza/payroll-allowances/x"
+  ],
+  [
+   "GET",
+   "/api/rahaza/payroll-attendance-rules"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-attendance-rules/groups"
+  ],
+  [
+   "GET",
+   "/api/rahaza/payroll-attendance-rules/umum/versions"
+  ],
+  [
+   "PUT",
+   "/api/rahaza/payroll-attendance-rules/x"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-attendance-rules/x/impact-preview"
   ],
   [
    "GET",
@@ -4190,6 +4214,14 @@
   ],
   [
    "GET",
+   "/api/rahaza/payroll-runs/x/check"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-runs/x/check"
+  ],
+  [
+   "GET",
    "/api/rahaza/payroll-runs/x/export"
   ],
   [
@@ -4209,6 +4241,10 @@
    "/api/rahaza/payroll-runs/x/payslips/x/adjust"
   ],
   [
+   "POST",
+   "/api/rahaza/payroll-runs/x/payslips/x/checked"
+  ],
+  [
    "GET",
    "/api/rahaza/payroll-runs/x/pdf"
   ],
@@ -4219,6 +4255,18 @@
   [
    "POST",
    "/api/rahaza/payroll-runs/x/retry-post"
+  ],
+  [
+   "GET",
+   "/api/rahaza/payroll-runs/x/return"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-runs/x/return"
+  ],
+  [
+   "POST",
+   "/api/rahaza/payroll-runs/x/submit"
   ],
   [
    "POST",
@@ -4238,10 +4286,6 @@
   ],
   [
    "PUT",
-   "/api/rahaza/payroll-settings/attendance-bonus"
-  ],
-  [
-   "PUT",
    "/api/rahaza/payroll-settings/bpjs"
   ],
   [
@@ -4250,15 +4294,15 @@
   ],
   [
    "PUT",
-   "/api/rahaza/payroll-settings/late-penalty"
-  ],
-  [
-   "PUT",
    "/api/rahaza/payroll-settings/overtime"
   ],
   [
    "PUT",
    "/api/rahaza/payroll-settings/pph21"
+  ],
+  [
+   "GET",
+   "/api/rahaza/payroll-settings/work-calendar"
   ],
   [
    "PUT",

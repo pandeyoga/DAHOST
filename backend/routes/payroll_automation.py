@@ -14,7 +14,7 @@ Endpoints (baca saja, peran payroll):
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Query, Request
 
@@ -61,7 +61,8 @@ async def payroll_dashboard(request: Request):
     await _require_hr(request)
     db = get_db()
     year_start = f"{wib_year()}-01-01"
-    runs = await db.rahaza_payroll_runs.find({"period_from": {"$gte": year_start}}, RUN_FIELDS).to_list(500)
+    # 30 Nov 2026 (cut-off 26–25): tahun gaji = tahun TANGGAL AKHIR periode (gaji Januari = 26 Des – 25 Jan).
+    runs = await db.rahaza_payroll_runs.find({"period_to": {"$gte": year_start}}, RUN_FIELDS).to_list(500)
     summary: dict = {}
     for r in runs:
         st = r.get("status") or "draft"
@@ -70,7 +71,10 @@ async def payroll_dashboard(request: Request):
         slot["total_net_rp"] += float(r.get("total_net") or 0)
     latest = await db.rahaza_payroll_runs.find({}, RUN_FIELDS).sort("created_at", -1).limit(1).to_list(1)
     this_month = fmt_wib("%Y-%m")
-    payslips_this_month = await db.rahaza_payslips.count_documents({"period_from": {"$gte": f"{this_month}-01"}})
+    # Slip bulan ini = slip BULAN GAJI ini (bulan tanggal akhir periode); slip lama tanpa `payroll_month` → period_to.
+    payslips_this_month = await db.rahaza_payslips.count_documents({"$or": [
+        {"payroll_month": this_month},
+        {"payroll_month": {"$exists": False}, "period_to": {"$gte": f"{this_month}-01", "$lte": f"{this_month}-31"}}]})
     paid_ytd = sum(float(r.get("total_net") or 0) for r in runs
                    if r.get("status") == "finalized" and r.get("payment_status") == "paid")
     unpaid_final = sum(float(r.get("total_net") or 0) for r in runs
@@ -96,27 +100,67 @@ async def payroll_alerts(request: Request):
         alerts.append({"type": "missing_profile", "severity": "warning", "count": cov["without_profile"],
                        "message": f"{cov['without_profile']} karyawan aktif belum punya profil gaji.",
                        "action": "Buat profil gaji di tab Profil Gaji."})
-    cutoff = _now() - timedelta(days=3)
-    drafts = await db.rahaza_payroll_runs.find({"status": "draft"}, {"_id": 0, "created_at": 1}).to_list(200)
-    stale = sum(1 for r in drafts if (_as_dt(r.get("created_at")) or _now()) <= cutoff)
-    if stale:
-        alerts.append({"type": "stale_draft", "severity": "warning", "count": stale,
-                       "message": f"{stale} run gaji masih draf lebih dari 3 hari.",
-                       "action": "Hitung ulang lalu finalisasi, atau hapus draf yang tidak dipakai."})
     unpaid = await db.rahaza_payroll_runs.count_documents({"status": "finalized", "payment_status": {"$ne": "paid"}})
     if unpaid:
         alerts.append({"type": "finalized_unpaid", "severity": "info", "count": unpaid,
                        "message": f"{unpaid} run gaji final belum dibayar.",
                        "action": "Catat pembayarannya di tab Proses Gaji."})
-    month = fmt_wib("%Y-%m")
-    today = today_wib()
-    has_run = await db.rahaza_payroll_runs.find_one(
-        {"period_to": {"$gte": f"{month}-01"}, "status": {"$ne": "cancelled"}}, {"_id": 0, "id": 1})
-    if not has_run and today.day >= 20:
-        alerts.append({"type": "no_run_this_month", "severity": "info", "count": 0,
-                       "message": f"Belum ada run gaji untuk bulan ini (tanggal {today.day}).",
-                       "action": "Buat run di tab Proses Gaji."})
+    alerts += await pengingat_jadwal(db, today_wib())
     return {"ok": True, "data": alerts, "total": len(alerts)}
+
+
+def _bulan_gaji_terakhir(hari, cutoff: int) -> str:
+    """Bulan gaji periode yang TERAKHIR berakhir (cut-off 25: 26–31 Nov → 2026-11; 1–25 Des → 2026-11)."""
+    if hari.day > cutoff:
+        return f"{hari.year:04d}-{hari.month:02d}"
+    y, m = (hari.year - 1, 12) if hari.month == 1 else (hari.year, hari.month - 1)
+    return f"{y:04d}-{m:02d}"
+
+
+async def pengingat_jadwal(db, hari) -> list:
+    """30 Nov 2026 (owner): jadwal gaji — HR merekap & mengajukan tanggal 26–28, Accounting mengecek dan pemilik
+    menyetujui tanggal 29–30, gaji dibayar tanggal 1. Pengingat untuk bulan gaji yang periodenya terakhir berakhir.
+    Dulu: "belum ada run" mulai tanggal 20 kalender & "draf > 3 hari" (tidak sesuai jadwal)."""
+    import calendar
+    from core.workdays import hari_cutoff
+    from routes.rahaza_payroll_rules import payroll_month
+    from utils.waktu import periode_label
+    cutoff = await hari_cutoff(db)
+    bulan = _bulan_gaji_terakhir(hari, cutoff)
+    y, m = int(bulan[:4]), int(bulan[5:7])
+    akhir_bulan = calendar.monthrange(y, m)[1]
+    lewat = (hari.year, hari.month) != (y, m)            # sudah masuk bulan berikutnya (tanggal 1 dst.)
+    label = periode_label(bulan)
+    runs = [r for r in await db.rahaza_payroll_runs.find(
+        {"status": {"$ne": "cancelled"}, "period_to": {"$gte": f"{bulan}-01", "$lte": f"{bulan}-31"}},
+        {"_id": 0, "id": 1, "run_number": 1, "status": 1, "period_from": 1, "period_to": 1}).to_list(50)
+        if payroll_month(r.get("period_from"), r.get("period_to")) == bulan]
+    out = []
+    # Diingatkan hanya dalam jadwal (tanggal 26 s/d tanggal 5 bulan berikutnya) dan bila proses gaji ERP sudah
+    # pernah dipakai — gaji November 2026 dicatat lewat jurnal umum (keputusan B1), jadi belum ada run sama sekali.
+    dalam_jadwal = (not lewat) or hari.day <= 5
+    if not runs and dalam_jadwal and await db.rahaza_payroll_runs.find_one(
+            {"status": {"$ne": "cancelled"}}, {"_id": 0, "id": 1}):
+        return [{"type": "no_run_this_month", "severity": "warning" if (lewat or hari.day >= 28) else "info", "count": 0,
+                 "message": f"Belum ada proses gaji {label}. Jadwal: HR merekap dan mengajukan tanggal 26–28.",
+                 "action": "Buat proses gaji (periode gaji terakhir) di tab Proses gaji."}]
+    if not runs:
+        return []
+    jadwal = (
+        ("draft", "jadwal_ajukan", 28, "masih draf — jadwal diajukan ke Accounting paling lambat tanggal 28.",
+         "Periksa hari tanpa catatan, lalu tekan Ajukan."),
+        ("submitted", "jadwal_cek", min(30, akhir_bulan), "belum dicek Accounting — jadwal cek tanggal 29–30.",
+         "Accounting membuka proses gaji lalu tekan Cek gaji."),
+        ("checked", "jadwal_final", min(30, akhir_bulan), "menunggu persetujuan final pemilik — jadwal tanggal 29–30.",
+         "Pemilik menekan Setujui final supaya gaji bisa dibayar tanggal 1."),
+    )
+    for status, jenis, mulai, pesan, aksi in jadwal:
+        cocok = [r for r in runs if r.get("status") == status]
+        if cocok and (lewat or hari.day >= mulai):
+            nomor = ", ".join(r.get("run_number") or "" for r in cocok)
+            out.append({"type": jenis, "severity": "warning", "count": len(cocok),
+                        "message": f"Gaji {label} ({nomor}) {pesan}", "action": aksi})
+    return out
 
 
 @router.get("/history")

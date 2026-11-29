@@ -351,6 +351,7 @@ def pay(monkeypatch):
         monkeypatch.setattr(mod, "get_db", lambda: db)
         monkeypatch.setattr(mod, "log_activity", noop)
         monkeypatch.setattr(mod, "_require_hr", hr_gate)
+    monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: hr_gate(request))  # 30 Nov 2026: centang langkah alur gaji diuji di test_alur_persetujuan_gaji
     return types.SimpleNamespace(db=db, jes=jes, mapping=mapping)
 
 
@@ -364,6 +365,7 @@ class TestPayrollPotonganManual:
     def _adjust_and_finalize(self, pay):
         res = run(slips_mod.adjust_payslip("r1", "s1", FakeRequest({"deduction": 100_000, "notes": "ganti rugi"})))
         assert res["run_totals"]["total_deductions"] == 175_000
+        pay.db.rahaza_payroll_runs.docs[0]["status"] = "checked"   # diajukan HR & dicek Accounting
         return run(runs.finalize_run("r1", FakeRequest()))
 
     def test_run_dengan_potongan_manual_bisa_final_dan_seimbang(self, pay):

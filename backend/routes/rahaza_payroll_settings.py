@@ -38,7 +38,7 @@ from fastapi import APIRouter, HTTPException, Request
 from auth import log_activity, serialize_doc
 from database import get_db
 from core.roles import FINANCE_ROLES
-from core.workdays import DEFAULT_WORK_DAYS_PER_WEEK, WORK_CALENDAR_KEY
+from core.workdays import DEFAULT_HARI_CUTOFF, DEFAULT_WORK_DAYS_PER_WEEK, WORK_CALENDAR_KEY
 from routes.rahaza_payroll_shared import PAYROLL_HR_ROLES, _require_hr
 from routes.rahaza_payroll_tax import (BPJS_JKK_RATES, default_bpjs_config, default_pph21_config,
                                        merge_bpjs_config, merge_pph21_config)
@@ -146,19 +146,6 @@ async def _require_hr_or_finance(request: Request):
         return user
     raise HTTPException(403, pesan_centang(user, apa="mengubah pengaturan PPh21"))
 
-VALID_LATE_MODES = ("per_minute", "tiered", "per_occurrence")
-
-DEFAULT_LATE = {
-    "key": LATE_KEY,
-    "enabled": False,           # SENGAJA mati sampai HR mengisi aturannya
-    "mode": "per_minute",
-    "amount_per_minute": 0,
-    "amount_per_occurrence": 0,
-    "tiers": [],                # [{from_minutes, to_minutes|None, amount}]
-    "note": ("Isi aturan lalu aktifkan. Selama 'enabled' = false, sistem TIDAK "
-             "memotong keterlambatan sama sekali."),
-}
-
 # 2026-11-06 (Tahap 2): aturan hangus kini DITERAPKAN (dulu tersimpan tetapi diabaikan — 18 slip membayar
 # bonus dengan 0 hari hadir). Bawaan `enabled` = True; tunjangan yang dianggap bonus kehadiran =
 # `allowance_ids` (kosong → template tunjangan bernama "...kehadiran...").
@@ -183,7 +170,10 @@ DEFAULT_ATT_BONUS = {
 DEFAULT_WORK_CALENDAR = {
     "key": WORK_CALENDAR_KEY,
     "work_days_per_week": DEFAULT_WORK_DAYS_PER_WEEK,
-    "note": "Hari kerja per minggu (6 = Senin–Sabtu). Hari libur dari Kalender Produksi.",
+    # 30 Nov 2026 (owner): cut-off absen tgl 26 s/d 25 — gaji November = absen 26 Okt–25 Nov.
+    "hari_cutoff": DEFAULT_HARI_CUTOFF,
+    "note": "Hari kerja per minggu (6 = Senin–Sabtu). Hari libur dari Kalender Produksi. Periode gaji = tanggal "
+            "setelah cut-off bulan lalu s/d tanggal cut-off bulan ini.",
 }
 
 
@@ -196,115 +186,9 @@ async def _get(db, key: str, default: dict) -> dict:
     return doc or dict(default)
 
 
-@router.get("/payroll-settings/late-penalty")
-async def get_late_penalty(request: Request):
-    await _require_hr(request)
-    return serialize_doc(await _get(get_db(), LATE_KEY, DEFAULT_LATE))
-
-
-@router.put("/payroll-settings/late-penalty")
-async def set_late_penalty(request: Request):
-    user = await _require_hr(request)
-    db = get_db()
-    body = await request.json()
-
-    mode = (body.get("mode") or "per_minute").strip()
-    if mode not in VALID_LATE_MODES:
-        raise HTTPException(400, "Cara potongan terlambat tidak dikenal (pilih per menit, per kejadian, atau bertingkat).")
-
-    tiers = []
-    for t in (body.get("tiers") or []):
-        try:
-            frm = int(t.get("from_minutes") or 0)
-            to = t.get("to_minutes")
-            to = int(to) if to not in (None, "") else None
-            amt = float(t.get("amount") or 0)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "Tingkat potongan harus berisi angka (dari menit, sampai menit, nominal).")
-        if frm < 0 or amt < 0 or (to is not None and to < frm):
-            raise HTTPException(400, "Rentang tingkat tidak valid (sampai menit lebih kecil dari dari menit, atau nilai negatif).")
-        tiers.append({"from_minutes": frm, "to_minutes": to, "amount": amt})
-
-    apm = float(body.get("amount_per_minute") or 0)
-    apo = float(body.get("amount_per_occurrence") or 0)
-    if apm < 0 or apo < 0:
-        raise HTTPException(400, "Nominal potongan tidak boleh negatif.")
-
-    enabled = bool(body.get("enabled"))
-    if enabled:
-        if mode == "per_minute" and apm <= 0:
-            raise HTTPException(400, "Potongan per menit aktif tapi nominal per menit masih 0.")
-        if mode == "per_occurrence" and apo <= 0:
-            raise HTTPException(400, "Potongan per kejadian aktif tapi nominal per kejadian masih 0.")
-        if mode == "tiered" and not tiers:
-            raise HTTPException(400, "Potongan bertingkat aktif tapi belum ada tingkat.")
-
-    doc = {
-        "key": LATE_KEY,
-        "enabled": enabled,
-        "mode": mode,
-        "amount_per_minute": apm,
-        "amount_per_occurrence": apo,
-        "tiers": tiers,
-        "updated_at": _now(),
-        "updated_by": user["id"],
-        "updated_by_name": user.get("name", ""),
-    }
-    await db.rahaza_payroll_settings.update_one({"key": LATE_KEY}, {"$set": doc}, upsert=True)
-    await log_activity(user["id"], user.get("name", ""), "update",
-                       "rahaza.payroll_settings", LATE_KEY)
-    return serialize_doc({"ok": True, "settings": doc})
-
-
-@router.get("/payroll-settings/attendance-bonus")
-async def get_attendance_bonus(request: Request):
-    await _require_hr(request)
-    return serialize_doc(await get_attendance_bonus_settings(get_db()))
-
-
-@router.put("/payroll-settings/attendance-bonus")
-async def set_attendance_bonus(request: Request):
-    user = await _require_hr(request)
-    db = get_db()
-    body = await request.json()
-    try:
-        amount = float(body.get("amount") or 0)
-        max_late = int(body.get("max_late_days_allowed") or 0)
-        min_days = int(body.get("min_days_present") or 0)
-        max_alpa = float(body.get("max_alpa_days") or 0)
-        max_izin = int(body.get("max_izin_no_note_days") or 0)
-        late_min = int(body.get("late_minutes_limit") or 0)
-    except (TypeError, ValueError):
-        raise HTTPException(400, "Batas hari/menit dan nominal harus angka.")
-    if min(amount, max_late, min_days, max_alpa, max_izin, late_min) < 0:
-        raise HTTPException(400, "Nilai tidak boleh negatif.")
-    ids = body.get("allowance_ids") or []
-    if not isinstance(ids, list):
-        raise HTTPException(400, "allowance_ids harus daftar.")
-    forfeit_alpa = bool(body.get("forfeit_if_alpa", body.get("require_full_attendance", True)))
-
-    doc = {
-        "key": ATT_BONUS_KEY,
-        "enabled": bool(body.get("enabled", True)),
-        "amount": amount,
-        "allowance_ids": [str(x) for x in ids if x],
-        "forfeit_if_alpa": forfeit_alpa,
-        "require_full_attendance": forfeit_alpa,
-        "max_alpa_days": max_alpa,
-        "forfeit_if_izin_no_note": bool(body.get("forfeit_if_izin_no_note", True)),
-        "max_izin_no_note_days": max_izin,
-        "forfeit_if_late": bool(body.get("forfeit_if_late", True)),
-        "max_late_days_allowed": max_late,
-        "late_minutes_limit": late_min,
-        "min_days_present": min_days,
-        "updated_at": _now(),
-        "updated_by": user["id"],
-        "updated_by_name": user.get("name", ""),
-    }
-    await db.rahaza_payroll_settings.update_one({"key": ATT_BONUS_KEY}, {"$set": doc}, upsert=True)
-    await log_activity(user["id"], user.get("name", ""), "update",
-                       "rahaza.payroll_settings", ATT_BONUS_KEY)
-    return serialize_doc({"ok": True, "settings": doc})
+# 30 Nov 2026: endpoint `late-penalty` & `attendance-bonus` DIHAPUS — aturan terlambat & bonus kehadiran pindah ke
+# Aturan Kehadiran & Potongan per kelompok (`routes.rahaza_payroll_aturan`). Dokumen lama hanya dibaca sebagai
+# sumber konversi (`core.aturan_kehadiran.dari_pengaturan_lama`) sampai migrasi 2026_12_01 berjalan.
 
 
 def _num(body: dict, field: str, *, lo: float = 0.0, hi: Optional[float] = None, default=0.0) -> float:
@@ -435,11 +319,21 @@ async def set_work_calendar(request: Request):
     user = await _require_hr(request)
     db = get_db()
     body = await request.json()
-    n = int(_num(body, "work_days_per_week", lo=1, hi=7, default=DEFAULT_WORK_DAYS_PER_WEEK))
-    doc = {"key": WORK_CALENDAR_KEY, "work_days_per_week": n, **_audit(user)}
+    lama = await get_work_calendar_settings(db)
+    n = int(_num(body, "work_days_per_week", lo=1, hi=7, default=lama.get("work_days_per_week") or DEFAULT_WORK_DAYS_PER_WEEK))
+    if "hari_cutoff" in body:
+        try:
+            cut = int(body.get("hari_cutoff"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Tanggal cut-off absen harus angka 1–28.")
+        if not 1 <= cut <= 28:
+            raise HTTPException(400, "Tanggal cut-off absen harus 1–28.")
+    else:
+        cut = int(lama.get("hari_cutoff") or DEFAULT_HARI_CUTOFF)
+    doc = {"key": WORK_CALENDAR_KEY, "work_days_per_week": n, "hari_cutoff": cut, **_audit(user)}
     await db.rahaza_payroll_settings.update_one({"key": WORK_CALENDAR_KEY}, {"$set": doc}, upsert=True)
     await log_activity(user["id"], user.get("name", ""), "update", "rahaza.payroll_settings",
-                       f"{WORK_CALENDAR_KEY} {n} hari/minggu")
+                       f"{WORK_CALENDAR_KEY} {n} hari/minggu, cut-off tgl {cut}")
     return serialize_doc({"ok": True, "settings": await get_work_calendar_settings(db)})
 
 
@@ -481,8 +375,6 @@ async def list_settings(request: Request, key: Optional[str] = None):
     user = await _require_hr(request)
     db = get_db()
     loaders = {
-        LATE_KEY: lambda: _get(db, LATE_KEY, DEFAULT_LATE),
-        ATT_BONUS_KEY: lambda: get_attendance_bonus_settings(db),
         BPJS_KEY: lambda: get_bpjs_settings(db),
         OVERTIME_KEY: lambda: get_overtime_settings(db),
         KASBON_KEY: lambda: get_kasbon_settings(db),

@@ -530,11 +530,8 @@ async def create_leave_request(db, user: dict, body: dict) -> dict:
     if not wd_info["days"]:
         raise HTTPException(400, "Tanggal yang dipilih bukan hari kerja (Minggu atau libur). Pilih hari kerja.")
     duration = duration_working
-    from core.attendance_rules import attendance_lock, lock_message
-    for _d in wd_info["days"]:
-        _lock = await attendance_lock(db, employee_id, _d)
-        if _lock:
-            raise HTTPException(409, lock_message(_d, _lock))
+    # 30 Nov 2026 (owner, spek 6.5): tanggal yang gajinya sudah final BOLEH diajukan — saat disetujui dicatat sebagai
+    # koreksi untuk proses gaji berikutnya (core.leave_engine._koreksi_hari_final), bukan ditolak.
 
     # Guard (NEW-BUG-5): tolak pengajuan cuti yang TUMPANG-TINDIH dgn pengajuan aktif employee yang sama.
     # Overlap: existing.from_date <= to_date AND existing.to_date >= from_date.

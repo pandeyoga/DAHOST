@@ -251,10 +251,13 @@ class TestAksesGaji:
         self._seed(db)
         as_user(monkeypatch, AKUNTAN)
         out = run(runs.get_run("r1", FakeRequest()))
-        assert out["detail_hidden"] and out["payslips"] == [] and "warnings" not in out["run"]
+        # 30 Nov 2026 (spek 6.4, Cek gaji Accounting): peringatan + kasbon per staf + total per komponen ikut tampil;
+        # rincian komponen per orang tetap tersembunyi.
+        assert out["detail_hidden"] and out["payslips"] == [] and out["run"]["warnings"][0]["message"] == "x"
         assert out["transfers"] == [{"id": "s1", "employee_id": "emp-a", "employee_code": "E01",
                                      "employee_name": "Ani", "department": "", "bank_name": "BCA",
-                                     "bank_account_number": "1234567890", "net_pay": 5_000_000.0}]
+                                     "bank_account_number": "1234567890", "net_pay": 5_000_000.0, "kasbon": 0}]
+        assert out["ringkasan"]["potongan"]["pph21"] == 50_000
 
     def test_hr_penggajian_melihat_rincian_dan_staf_hr_ditolak(self, db, monkeypatch):
         self._seed(db)
@@ -798,7 +801,8 @@ class TestKuotaCuti:
         self._lv(db, "lt-ct", "2026-11-11")
         e = _err(le.approve_leave_request(db, "lv1", dict(HR)))
         assert e.status_code == 400 and "15/03/2027" in e.detail
-        run(le.approve_leave_request(db, "lv1", dict(HR), pay_decision="unpaid"))   # tetap bisa tidak dibayar
+        # tetap bisa tidak dibayar; 30 Nov 2026: berbeda dari usulan → alasan wajib (spek 6.2)
+        run(le.approve_leave_request(db, "lv1", dict(HR), pay_decision="unpaid", notes="Belum 12 bulan bekerja"))
         snap = run(balances.balance_snapshot(db, "emp-b", "lt-ct", 2026, lt=LT_CUTI))
         assert snap["allocated"] == 0
         assert run(balances.balance_snapshot(db, "emp-b", "lt-ct", 2027, lt=LT_CUTI))["allocated"] == 12   # penuh
@@ -826,7 +830,12 @@ class TestKuotaCuti:
         assert run(le.approve_leave_request(db, "lv1", dict(HR)))["final"]                # saldo habis tetap dibayar
         assert db.rahaza_leave_balances.docs[0]["used"] == 14
         self._lv(db, "lt-sk", "2026-11-09", lid="lv2")
-        assert "Sisa cuti tidak cukup" in _err(le.approve_leave_request(db, "lv2", dict(HR))).detail
+        # 30 Nov 2026 (P3): sakit tanpa surat diusulkan TIDAK dibayar (baris "sakit tanpa surat" aturan kehadiran);
+        # bila HR tetap memilih DIBAYAR, jatahnya dipakai dan saldo habis ditolak seperti dulu.
+        lt_sakit = next(t for t in db.rahaza_leave_types.docs if t.get("id") == "lt-sk")
+        assert le.suggest_pay_decision(db.rahaza_leave_requests.docs[-1], lt_sakit)["decision"] == "unpaid"
+        assert "Sisa cuti tidak cukup" in _err(le.approve_leave_request(db, "lv2", dict(HR),
+                                                                        pay_decision="paid")).detail
 
     def test_alokasi_ulang_tidak_menghapus_pemakaian(self, db, monkeypatch):
         as_user(monkeypatch, HR)

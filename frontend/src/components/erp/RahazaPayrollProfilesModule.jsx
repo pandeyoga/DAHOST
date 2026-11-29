@@ -22,6 +22,7 @@ import DatePicker, { formatTanggalID } from '@/components/ui/date-picker';
 import PaginationLite, { useClientPagination } from '@/components/ui/pagination-lite';
 import { MoneyInput } from '@/components/ui/money-input';
 import { formatRupiah } from '@/lib/format';
+import { todayWIB } from '../../lib/waktu';
 import PageLayout from './layout/PageLayout';
 import { EmptyState, Notice } from './moduleAtoms';
 import ImportExportToolbar from './ImportExportToolbar';
@@ -45,6 +46,8 @@ export default function RahazaPayrollProfilesModule({ token }) {
   const [profiles, setProfiles] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [processes, setProcesses] = useState([]);
+  const [komponen, setKomponen] = useState([]);      // 30 Nov 2026: katalog komponen gaji (template tunjangan)
+  const [kelompok, setKelompok] = useState([]);      // 30 Nov 2026: kelompok aturan kehadiran
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
   const [error, setError] = useState('');
@@ -67,6 +70,13 @@ export default function RahazaPayrollProfilesModule({ token }) {
       setProfiles(Array.isArray(p) ? p : []);
       setEmployees(Array.isArray(e) ? e : (e.items || e.rows || []));
       setProcesses(Array.isArray(pr) ? pr : []);
+      // Katalog komponen & kelompok aturan: tanpa centang aturan kehadiran → daftar kelompok kosong (pilihan "Umum").
+      const [ra, rk] = await Promise.all([
+        fetch('/api/rahaza/payroll-allowances', { headers }).catch(() => null),
+        fetch('/api/rahaza/payroll-attendance-rules', { headers }).catch(() => null),
+      ]);
+      if (ra && ra.ok) setKomponen(((await ra.json()).allowances || []).filter(a => a.is_active !== false));
+      if (rk && rk.ok) setKelompok((await rk.json()).kelompok || []);
     } catch { setError('Gagal memuat data'); }
     finally { setLoading(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,6 +148,8 @@ export default function RahazaPayrollProfilesModule({ token }) {
       <span className="tabular-nums">{formatRupiah(p.base_rate || 0)}<span className="text-xs text-muted-foreground"> /{SCHEME_META[p.pay_scheme]?.satuan || 'bulan'}</span></span>) },
     { kunci: 'lembur', label: 'Tarif lembur', rata: 'kanan', isi: (p) => <span className="tabular-nums">{formatRupiah(p.overtime_rate || 0)}<span className="text-xs text-muted-foreground"> /jam</span></span> },
     { kunci: 'proses', label: 'Tarif per proses', isi: (p) => <span className="text-sm text-muted-foreground">{overrideLabel(p)}</span> },
+    { kunci: 'kelompok', label: 'Kelompok aturan', isi: (p) => (
+      <span className="text-sm">{(kelompok.find(k => k.id === p.rule_group_id) || {}).nama || 'Umum'}</span>) },
     { kunci: 'aksi', label: 'Aksi', rata: 'kanan', hp: 'aksi', isi: (p) => (
       <div className="flex items-center justify-end gap-1">
         <Button size="sm" variant="outline" onClick={() => bukaUbah(p)} data-testid={`pp-edit-${p.employee_code}`}><Pencil />Ubah</Button>
@@ -200,6 +212,8 @@ export default function RahazaPayrollProfilesModule({ token }) {
         profile={editing}
         employees={employees}
         processes={processes}
+        komponen={komponen}
+        kelompok={kelompok}
         isNew={!editing?.id}
         takenIds={profiles.map(p => p.employee_id)}
         saving={saving}
@@ -211,10 +225,27 @@ export default function RahazaPayrollProfilesModule({ token }) {
   );
 }
 
-function ProfileEditor({ open, profile, employees, processes, isNew, takenIds = [], saving, galat, onClose, onSave }) {
+/** Komponen dari daftar Tunjangan yang berlaku untuk staf ini menurut cakupannya (tanpa nominal per staf). */
+function komponenCakupan(komponen, emp) {
+  if (!emp) return [];
+  return komponen.filter(a => (a.applicable_to || 'all') === 'all'
+    || (a.applicable_to === 'department' && a.department && a.department === emp.department)
+    || (a.applicable_to === 'employee' && (a.employee_ids || []).includes(emp.id)));
+}
+
+const CARA_HITUNG = { fixed: 'per bulan', per_day_attendance: 'per hari hadir', per_hour_worked: 'per jam kerja',
+  percentage_gross: '% bruto' };
+
+function ProfileEditor({ open, profile, employees, processes, komponen = [], kelompok = [], isNew, takenIds = [], saving,
+  galat, onClose, onSave }) {
   const [state, setState] = useState(profile || {});
   const [cek, setCek] = useState('');
-  useEffect(() => { setState(profile || {}); setCek(''); }, [profile]);
+  // Tinjauan 30 Nov: nominal komponen yang SUDAH tersimpan tampil baca saja (riwayat gaji final tetap utuh);
+  // perubahan = baris baru bertanggal berlaku. `_lama` hanya penanda layar, tidak dikirim.
+  useEffect(() => {
+    setState(profile ? { ...profile, komponen: (profile.komponen || []).map(k => ({ ...k, _lama: true })) } : {});
+    setCek('');
+  }, [profile]);
   const update = (k, v) => setState(s => ({ ...s, [k]: v }));
 
   const addProcRate = () => {
@@ -235,12 +266,25 @@ function ProfileEditor({ open, profile, employees, processes, isNew, takenIds = 
       notes: state.notes || '',
       // 2026-11-06 (Tahap 2): tarif baru berlaku mulai tanggal ini (versi tarif); kosong = koreksi tarif sekarang.
       effective_from: state.effective_from || undefined,
+      // 30 Nov 2026: komponen gaji per staf (riwayat lengkap) + kelompok aturan kehadiran
+      komponen: (state.komponen || []).filter(k => k.allowance_id)
+        .map(k => ({ allowance_id: k.allowance_id, amount: Number(k.amount) || 0, berlaku_mulai: k.berlaku_mulai || undefined })),
+      komponen_ganti_semua: true,
+      rule_group_id: state.rule_group_id || 'umum',
     });
   };
+  const addKomponen = (dasar = {}) => setState(s => ({ ...s, komponen: [...(s.komponen || []),
+    { allowance_id: dasar.allowance_id || '', amount: Number(dasar.amount) || 0, berlaku_mulai: '' }] }));
+  const hariIni = todayWIB();
+  const namaKomponen = (id) => (komponen.find(a => a.allowance_id === id) || {}).name || 'Komponen';
+  const setKomponen = (i, k, v) => setState(s => ({ ...s, komponen: s.komponen.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)) }));
+  const removeKomponen = (i) => setState(s => ({ ...s, komponen: s.komponen.filter((_, idx) => idx !== i) }));
+  const emp = employees.find(e => e.id === state.employee_id);
+  const dariDaftar = komponenCakupan(komponen, emp).filter(a => !(state.komponen || []).some(k => k.allowance_id === a.allowance_id));
 
   const satuan = SCHEME_META[state.pay_scheme]?.satuan || 'bulan';
   return (
-    <FormPopup open={open} onClose={onClose} ukuran="pendek" onSimpan={submit} menyimpan={saving}
+    <FormPopup open={open} onClose={onClose} ukuran="panjang" onSimpan={submit} menyimpan={saving}
       judul={isNew ? 'Tambah profil gaji' : 'Ubah profil gaji'}
       keterangan={isNew ? 'Karyawan yang sudah punya profil tidak ditawarkan lagi.' : `${state.employee_code || ''} ${state.employee_name || ''}`.trim()}
       galat={cek || galat} testId="pp-form">
@@ -275,6 +319,54 @@ function ProfileEditor({ open, profile, employees, processes, isNew, takenIds = 
           Riwayat tarif: {state.rate_versions.map(v => `${v.effective_from ? `mulai ${formatTanggalID(v.effective_from) || v.effective_from}` : 'awal'} ${formatRupiah(v.base_rate || 0)}`).join(' · ')}
         </p>
       )}
+
+      <Isian label="Kelompok aturan kehadiran"
+        petunjuk="Menentukan aturan potongan terlambat, izin, sakit, dan alpa (tab Aturan kehadiran).">
+        <SmartNativeSelect value={state.rule_group_id || 'umum'} onChange={e => update('rule_group_id', e.target.value)}
+          searchable={false} data-testid="pp-edit-kelompok">
+          {(kelompok.length ? kelompok : [{ id: 'umum', nama: 'Umum' }]).map(k => <option key={k.id} value={k.id}>{k.nama}</option>)}
+        </SmartNativeSelect>
+      </Isian>
+
+      <Isian label="Komponen gaji staf ini"
+        petunjuk="Nominal khusus untuk staf ini (mis. transport, makan). Nominal tersimpan tidak diedit — tekan Ubah nominal untuk nominal baru; tanpa tanggal berlaku = mulai periode gaji berikutnya (tanggal 26).">
+        <div className="space-y-2" data-testid="pp-komponen">
+          {(state.komponen || []).map((k, i) => (k._lama ? (
+            <div key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid={`pp-komponen-lama-${i}`}>
+              <span className="min-w-0 flex-1 font-medium">{namaKomponen(k.allowance_id)}</span>
+              <span className="tabular-nums">{formatRupiah(k.amount || 0)}</span>
+              <span className="text-muted-foreground">{k.berlaku_mulai ? `mulai ${formatTanggalID(k.berlaku_mulai) || k.berlaku_mulai}` : 'sejak awal'}</span>
+              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => addKomponen(k)}
+                data-testid={`pp-komponen-ubah-${i}`}>Ubah nominal</Button>
+              {k.berlaku_mulai && k.berlaku_mulai > hariIni && (
+                <Button type="button" variant="ghost" size="icon" onClick={() => removeKomponen(i)} title="Hapus (belum berlaku)"
+                  aria-label={`Hapus komponen ${i + 1}`}><Trash2 /></Button>
+              )}
+            </div>
+          ) : (
+            <div key={i} className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+              <SmartNativeSelect value={k.allowance_id} onChange={e => setKomponen(i, 'allowance_id', e.target.value)}
+                aria-label={`Komponen ${i + 1}`}>
+                <option value="">Pilih komponen</option>
+                {komponen.map(a => <option key={a.allowance_id} value={a.allowance_id}>{`${a.name} · ${CARA_HITUNG[a.calc_type] || ''}`}</option>)}
+              </SmartNativeSelect>
+              <MoneyInput value={k.amount} onChange={e => setKomponen(i, 'amount', Number(e.target.value) || 0)}
+                aria-label={`Nominal komponen ${i + 1}`} />
+              <DatePicker value={k.berlaku_mulai || ''} onChange={v => setKomponen(i, 'berlaku_mulai', v)}
+                placeholder="Periode berikutnya" testId={`pp-komponen-mulai-${i}`} />
+              <Button type="button" variant="ghost" size="icon" onClick={() => removeKomponen(i)} title="Hapus komponen"
+                aria-label={`Hapus komponen ${i + 1}`}><Trash2 /></Button>
+            </div>
+          )))}
+          <Button type="button" variant="outline" size="sm" onClick={() => addKomponen()} data-testid="pp-komponen-tambah"><Plus />Tambah komponen</Button>
+          {dariDaftar.length > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="pp-komponen-daftar">
+              Juga berlaku dari daftar Tunjangan: {dariDaftar.map(a => `${a.name} ${a.calc_type === 'percentage_gross'
+                ? `${a.amount}%` : formatRupiah(a.amount || 0)} ${CARA_HITUNG[a.calc_type] || ''}`.trim()).join(' · ')}
+            </p>
+          )}
+        </div>
+      </Isian>
 
       {state.pay_scheme === 'pcs' && (
         <Isian label="Tarif khusus per proses (opsional)" petunjuk="Tanpa tarif khusus, tarif dasar berlaku untuk semua proses.">

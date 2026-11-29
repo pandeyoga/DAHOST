@@ -3,7 +3,8 @@
  *
  * 2026-11-02 (keputusan owner K22/K23/K24/K25): SATU layar untuk SELURUH koleksi `rahaza_payroll_settings`
  * (API `GET/PUT /api/rahaza/payroll-settings/*`). Tidak membuat koleksi/layar pengaturan baru:
- *   - Keterlambatan & Bonus Kehadiran (kunci late_penalty / attendance_bonus)
+ *   - (30 Nov 2026) Keterlambatan & Bonus Kehadiran PINDAH ke tab "Aturan kehadiran" (payroll/AturanKehadiranModule,
+ *     aturan per kelompok staf berversi) — tidak ada lagi di layar ini.
  *   - BPJS: tarif & plafon per program, kelas risiko JKK, saklar jurnal iuran perusahaan (hanya owner)
  *   - Lembur: aturan cadangan 1/173 × upah tetap, tingkatan hari kerja & hari istirahat
  *   - Kasbon: batas % gaji pokok & maks cicilan (0 = tanpa batas)
@@ -17,7 +18,7 @@
  * dengan isi yang sama. Ubahan yang dibatalkan tidak tersimpan (dulu tetap tertinggal di layar sampai dimuat ulang).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Pencil, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { GlassCard } from '@/components/ui/glass';
 import { Button } from '@/components/ui/button';
@@ -43,7 +44,6 @@ const PTKP_CODES = ['TK/0', 'TK/1', 'TK/2', 'TK/3', 'K/0', 'K/1', 'K/2', 'K/3'];
 const TER_CATS = ['A', 'B', 'C'];
 const WORK_WEEK_OPTIONS = [[6, '6 hari (Senin–Sabtu)'], [5, '5 hari (Senin–Jumat)'], [7, '7 hari']];
 const OT_BASIS = { upah_tetap_div_173: 'Upah tetap ÷ pembagi', manual: 'Tanpa cadangan (hanya peringatan)' };
-const LATE_MODE = { per_minute: 'Per menit', per_occurrence: 'Per kejadian', tiered: 'Bertingkat' };
 
 const pct = (v) => Math.round(Number(v || 0) * 100000) / 1000;   // 0.037 → 3.7
 const unpct = (v) => Number(v || 0) / 100;
@@ -113,7 +113,7 @@ function RateTable({ rows, onChange, testId, boundLabel = 'Penghasilan bruto sam
 
 const SEKSI_JUDUL = {
   cal: 'Kalender kerja', pph: 'PPh21 — metode TER', bpjs: 'BPJS — tarif, plafon, kelas risiko JKK',
-  ot: 'Lembur — pengali per hari', bonus: 'Bonus kehadiran — kapan hangus', late: 'Potongan keterlambatan',
+  ot: 'Lembur — pengali per hari',
   kasbon: 'Batas kasbon & pinjaman',
 };
 
@@ -121,23 +121,18 @@ export default function RahazaPayrollSettingsModule({ token }) {
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }), [token]);
   const [data, setData] = useState(null);
   const [saving, setSaving] = useState('');
-  const [late, setLate] = useState(null);
-  const [bonus, setBonus] = useState(null);
   const [bpjs, setBpjs] = useState(null);
   const [ot, setOt] = useState(null);
   const [kasbon, setKasbon] = useState(null);
   const [cal, setCal] = useState(null);
   const [pph, setPph] = useState(null);
   const [terCat, setTerCat] = useState('A');
-  const [allowanceList, setAllowanceList] = useState([]);
   const [memuat, setMemuat] = useState(false);
-  const [edit, setEdit] = useState('');       // '' | cal | pph | bpjs | ot | bonus | late | kasbon
+  const [edit, setEdit] = useState('');       // '' | cal | pph | bpjs | ot | kasbon
   const [galat, setGalat] = useState('');
 
   /** Isi ulang semua salinan isian dari data tersimpan (dipakai saat memuat & saat popup dibuka). */
   const isiDari = useCallback((d) => {
-    setLate({ ...d.late_penalty, tiers: d.late_penalty?.tiers || [] });
-    setBonus({ ...d.attendance_bonus, allowance_ids: d.attendance_bonus?.allowance_ids || [] });
     setBpjs({ ...d.bpjs, rates: { ...(d.bpjs?.rates || {}) }, ceilings: { ...(d.bpjs?.ceilings || {}) },
               jkk_rates: { ...(d.bpjs?.jkk_rates || {}) } });
     setOt({ ...d.overtime });
@@ -154,8 +149,6 @@ export default function RahazaPayrollSettingsModule({ token }) {
       const d = await r.json();
       setData(d);
       isiDari(d);
-      const ra = await fetch(`${API}/api/rahaza/payroll-allowances`, { headers }).catch(() => null);
-      if (ra && ra.ok) setAllowanceList(((await ra.json()).allowances || []).filter(a => a.is_active !== false));
     } finally { setMemuat(false); }
   }, [headers, isiDari]);
   useEffect(() => { load(); }, [load]);
@@ -188,33 +181,22 @@ export default function RahazaPayrollSettingsModule({ token }) {
     </Button>
   );
 
-  if (!data || !late || !bpjs || !ot || !kasbon || !bonus || !cal) {
+  if (!data || !bpjs || !ot || !kasbon || !cal) {
     return (
-      <PageLayout title="Pengaturan penggajian" subtitle="Aturan penggajian: hari kerja, PPh21, BPJS, lembur, kehadiran, dan kasbon." tools={tools}>
+      <PageLayout title="Pengaturan penggajian" subtitle="Aturan penggajian: hari kerja, PPh21, BPJS, lembur, dan kasbon." tools={tools}>
         <p className="py-6 text-center text-sm text-muted-foreground">Memuat pengaturan…</p>
       </PageLayout>
     );
   }
   const canToggle = !!data.can_toggle_bpjs_journal;
   const num = (setter, k) => (e) => setter(s => ({ ...s, [k]: e.target.value === '' ? '' : Number(e.target.value) }));
-  const toggleAllowance = (id, on) => setBonus(b => ({
-    ...b, allowance_ids: on ? [...new Set([...(b.allowance_ids || []), id])] : (b.allowance_ids || []).filter(x => x !== id),
-  }));
-
   // Ringkasan dibaca dari DATA TERSIMPAN (bukan salinan isian yang sedang diubah).
   const d = data;
   const sPph = d.pph21;
   const sB = d.bpjs || {};
   const sR = sB.rates || {};
   const sOt = d.overtime || {};
-  const sBo = d.attendance_bonus || {};
-  const sLa = d.late_penalty || {};
   const sKa = d.kasbon || {};
-  const hangus = (aktif, maks, satuan = 'hari') => (aktif ? `hangus bila lebih dari ${maks || 0} ${satuan}` : 'tidak dipakai');
-  const namaTunjangan = (ids) => {
-    const nama = (ids || []).map(id => allowanceList.find(a => a.allowance_id === id)?.name).filter(Boolean);
-    return nama.length ? nama.join(', ') : 'Tunjangan yang namanya memuat kata "kehadiran"';
-  };
   const ptkpUrut = sPph ? PTKP_CODES.map(c => [c, Number(sPph.ptkp?.[c] || 0)]).sort((a, b) => a[1] - b[1]) : [];
   const brk = sPph?.brackets || [];
 
@@ -228,13 +210,16 @@ export default function RahazaPayrollSettingsModule({ token }) {
 
   return (
     <PageLayout title="Pengaturan penggajian" testId="payroll-settings-page"
-      subtitle="Aturan penggajian: hari kerja, PPh21, BPJS, lembur, kehadiran, dan kasbon." tools={tools}>
+      subtitle="Aturan penggajian: hari kerja, PPh21, BPJS, lembur, dan kasbon." tools={tools}>
       <div className="gap-4 lg:columns-2" data-testid="ps-ringkasan">
       {kelompok('Gaji & pajak', <>
         <Ringkasan title={SEKSI_JUDUL.cal} testId="ps-calendar" onEdit={() => buka('cal')}
           note="Pembagi gaji harian = hari kerja aktif periode (hari libur dari Kalender Libur).">
           <BarisDetail label="Hari kerja per minggu">
             {(WORK_WEEK_OPTIONS.find(([v]) => v === Number(d.work_calendar?.work_days_per_week || 6)) || [0, `${d.work_calendar?.work_days_per_week} hari`])[1]}
+          </BarisDetail>
+          <BarisDetail label="Cut-off absen">
+            tanggal {d.work_calendar?.hari_cutoff || 25} — periode gaji tanggal {Number(d.work_calendar?.hari_cutoff || 25) + 1} bulan lalu s/d {d.work_calendar?.hari_cutoff || 25} bulan ini
           </BarisDetail>
         </Ringkasan>
 
@@ -282,26 +267,10 @@ export default function RahazaPayrollSettingsModule({ token }) {
           </BarisDetail>
         </Ringkasan>
 
-        <Ringkasan title={SEKSI_JUDUL.bonus} testId="ps-bonus" onEdit={() => buka('bonus')}
-          note="Bonus dibayar lewat tunjangan terpilih; selalu hangus bila tidak ada hari hadir.">
-          <BarisDetail label="Aturan hangus">{sBo.enabled ? 'Aktif' : 'Tidak aktif'}</BarisDetail>
-          <BarisDetail label="Alpa">{hangus(sBo.forfeit_if_alpa, sBo.max_alpa_days)}</BarisDetail>
-          <BarisDetail label="Izin/sakit tanpa surat">{hangus(sBo.forfeit_if_izin_no_note, sBo.max_izin_no_note_days)}</BarisDetail>
-          <BarisDetail label="Terlambat">
-            {hangus(sBo.forfeit_if_late, sBo.max_late_days_allowed)}{Number(sBo.late_minutes_limit || 0) > 0 ? ` · batas total ${sBo.late_minutes_limit} menit` : ''}
-          </BarisDetail>
-          <BarisDetail label="Minimal hari hadir">{Number(sBo.min_days_present || 0) > 0 ? `${sBo.min_days_present} hari` : 'Tidak dipakai'}</BarisDetail>
-          <BarisDetail label="Tunjangan yang dihitung">{namaTunjangan(sBo.allowance_ids)}</BarisDetail>
-        </Ringkasan>
-
-        <Ringkasan title={SEKSI_JUDUL.late} testId="ps-late" onEdit={() => buka('late')}
-          note="Selama tidak aktif, sistem tidak memotong keterlambatan sama sekali.">
-          <BarisDetail label="Status">{sLa.enabled ? 'Aktif' : 'Tidak aktif'}</BarisDetail>
-          <BarisDetail label="Cara potong">{LATE_MODE[sLa.mode] || sLa.mode || '—'}</BarisDetail>
-          {sLa.mode === 'tiered'
-            ? <BarisDetail label="Tingkatan">{(sLa.tiers || []).length} tingkat</BarisDetail>
-            : <BarisDetail label="Besar potongan">{rp(sLa.amount_per_minute)} per menit · {rp(sLa.amount_per_occurrence)} per kejadian</BarisDetail>}
-        </Ringkasan>
+        <GlassCard className="space-y-1 p-4" data-testid="ps-aturan-kehadiran-pindah">
+          <p className="text-base font-semibold text-foreground">Terlambat, tidak masuk, dan bonus kehadiran</p>
+          <p className="text-sm text-muted-foreground">Diatur per kelompok staf di tab <strong>Aturan kehadiran</strong>, lengkap dengan contoh hitung dan dampaknya ke gaji.</p>
+        </GlassCard>
       </>)}
 
       {kelompok('Kasbon', (
@@ -317,12 +286,17 @@ export default function RahazaPayrollSettingsModule({ token }) {
       <FormPopup open={edit === 'cal'} onClose={tutup} ukuran="pendek" judul={SEKSI_JUDUL.cal} testId="ps-calendar-form"
         keterangan="Pembagi gaji harian = hari kerja aktif periode: hari kerja per minggu dikurangi hari libur di Kalender Libur."
         menyimpan={saving === 'cal'} galat={galat}
-        onSimpan={() => save('cal', 'payroll-settings/work-calendar', { work_days_per_week: Number(cal.work_days_per_week) })}>
+        onSimpan={() => save('cal', 'payroll-settings/work-calendar', { work_days_per_week: Number(cal.work_days_per_week),
+          hari_cutoff: Number(cal.hari_cutoff || 25) })}>
         <Isian label="Hari kerja per minggu">
           <SmartNativeSelect value={String(cal.work_days_per_week || 6)} data-testid="ps-cal-days" searchable={false}
             onChange={e => setCal(c => ({ ...c, work_days_per_week: Number(e.target.value) }))}>
             {WORK_WEEK_OPTIONS.map(([v, l]) => <option key={v} value={String(v)}>{l}</option>)}
           </SmartNativeSelect>
+        </Isian>
+        <Isian label="Tanggal cut-off absen" petunjuk="25 = gaji November memakai absen 26 Oktober s/d 25 November. Ini hanya cut-off absen, bukan tutup buku.">
+          <Input type="number" min="1" max="28" value={cal.hari_cutoff ?? 25} data-testid="ps-cal-cutoff"
+            onChange={e => setCal(c => ({ ...c, hari_cutoff: e.target.value === '' ? '' : Number(e.target.value) }))} />
         </Isian>
       </FormPopup>
 
@@ -467,80 +441,6 @@ export default function RahazaPayrollSettingsModule({ token }) {
             </div>
           </Isian>
         </div>
-      </FormPopup>
-
-      {/* ── BONUS KEHADIRAN ──────────────────────────────────────────────── */}
-      <FormPopup open={edit === 'bonus'} onClose={tutup} ukuran="panjang" judul={SEKSI_JUDUL.bonus} testId="ps-bonus-form"
-        keterangan="Bonus dibayar lewat tunjangan yang dipilih di bawah. Bonus hangus bila salah satu aturan aktif terlampaui, dan selalu hangus bila tidak ada hari hadir."
-        menyimpan={saving === 'bonus'} galat={galat}
-        onSimpan={() => save('bonus', 'payroll-settings/attendance-bonus', bonus)}>
-        <Check label="Terapkan aturan hangus" checked={bonus.enabled} testId="ps-bonus-enabled"
-          onChange={v => setBonus(b => ({ ...b, enabled: v }))} />
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="space-y-2">
-            <Check label="Hangus bila alpa" checked={bonus.forfeit_if_alpa} onChange={v => setBonus(b => ({ ...b, forfeit_if_alpa: v }))} />
-            <Isian label="Alpa yang masih boleh (hari)"><Input type="number" min="0" step="0.5" value={bonus.max_alpa_days} onChange={num(setBonus, 'max_alpa_days')} /></Isian>
-          </div>
-          <div className="space-y-2">
-            <Check label="Hangus bila izin/sakit tanpa surat" checked={bonus.forfeit_if_izin_no_note} onChange={v => setBonus(b => ({ ...b, forfeit_if_izin_no_note: v }))} />
-            <Isian label="Yang masih boleh (hari)"><Input type="number" min="0" value={bonus.max_izin_no_note_days} onChange={num(setBonus, 'max_izin_no_note_days')} /></Isian>
-          </div>
-          <div className="space-y-2">
-            <Check label="Hangus bila terlambat" checked={bonus.forfeit_if_late} onChange={v => setBonus(b => ({ ...b, forfeit_if_late: v }))} />
-            <Isian label="Hari terlambat yang masih boleh"><Input type="number" min="0" value={bonus.max_late_days_allowed} onChange={num(setBonus, 'max_late_days_allowed')} /></Isian>
-          </div>
-          <Isian label="Batas total menit terlambat" petunjuk="0 = aturan menit tidak dipakai"><Input type="number" min="0" value={bonus.late_minutes_limit} onChange={num(setBonus, 'late_minutes_limit')} /></Isian>
-          <Isian label="Minimal hari hadir"><Input type="number" min="0" value={bonus.min_days_present} onChange={num(setBonus, 'min_days_present')} /></Isian>
-        </div>
-        <Isian label="Tunjangan yang dihitung sebagai bonus kehadiran" petunjuk='Tidak ada yang dipilih = tunjangan yang namanya memuat kata "kehadiran".'>
-          <div className="flex flex-wrap gap-x-6 gap-y-2">
-            {allowanceList.map(a => (
-              <Check key={a.allowance_id} label={`${a.name} (${rp(a.amount)})`} testId={`ps-bonus-al-${a.allowance_id}`}
-                checked={(bonus.allowance_ids || []).includes(a.allowance_id)} onChange={v => toggleAllowance(a.allowance_id, v)} />
-            ))}
-            {allowanceList.length === 0 && <span className="text-sm text-muted-foreground">Buat tunjangan aktif dulu di tab Tunjangan.</span>}
-          </div>
-        </Isian>
-      </FormPopup>
-
-      {/* ── KETERLAMBATAN ────────────────────────────────────────────────── */}
-      <FormPopup open={edit === 'late'} onClose={tutup} ukuran="pendek" judul={SEKSI_JUDUL.late} testId="ps-late-form"
-        keterangan="Selama tidak aktif, sistem tidak memotong keterlambatan sama sekali."
-        menyimpan={saving === 'late'} galat={galat}
-        onSimpan={() => save('late', 'payroll-settings/late-penalty', late)}>
-        <Check label="Aktif — potong keterlambatan di slip" checked={late.enabled} testId="ps-late-enabled"
-          onChange={v => setLate(l => ({ ...l, enabled: v }))} />
-        <Isian label="Cara potong">
-          <SmartNativeSelect value={late.mode} onChange={e => setLate(l => ({ ...l, mode: e.target.value }))} searchable={false} data-testid="ps-late-mode">
-            <option value="per_minute">Per menit</option><option value="per_occurrence">Per kejadian</option><option value="tiered">Bertingkat</option>
-          </SmartNativeSelect>
-        </Isian>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Isian label="Rp per menit"><MoneyInput value={late.amount_per_minute} onChange={num(setLate, 'amount_per_minute')} /></Isian>
-          <Isian label="Rp per kejadian"><MoneyInput value={late.amount_per_occurrence} onChange={num(setLate, 'amount_per_occurrence')} /></Isian>
-        </div>
-        {late.mode === 'tiered' && (
-          <Isian label="Tingkatan">
-            <div className="space-y-2">
-              {late.tiers.map((t, i) => {
-                const onTier = (k) => e => setLate(l => ({ ...l, tiers: l.tiers.map((x, j) => j === i ? { ...x, [k]: e.target.value === '' ? null : Number(e.target.value) } : x) }));
-                return (
-                  <div key={i} className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
-                    <Isian label="Dari menit"><Input type="number" min="0" value={t.from_minutes ?? ''} onChange={onTier('from_minutes')} /></Isian>
-                    <Isian label="Sampai menit"><Input type="number" min="0" value={t.to_minutes ?? ''} onChange={onTier('to_minutes')} placeholder="tanpa batas" /></Isian>
-                    {/* menit tetap input angka; hanya kolom Rp yang MoneyInput (No.45) */}
-                    <Isian label="Rp"><MoneyInput value={t.amount ?? ''} onChange={onTier('amount')} /></Isian>
-                    <Button type="button" variant="ghost" size="icon" title="Hapus tingkat" aria-label="Hapus tingkat"
-                      onClick={() => setLate(l => ({ ...l, tiers: l.tiers.filter((_, j) => j !== i) }))}><Trash2 /></Button>
-                  </div>
-                );
-              })}
-              <Button type="button" variant="outline" size="sm" onClick={() => setLate(l => ({ ...l, tiers: [...l.tiers, { from_minutes: 0, to_minutes: null, amount: 0 }] }))}>
-                <Plus />Tambah tingkat
-              </Button>
-            </div>
-          </Isian>
-        )}
       </FormPopup>
 
       {/* ── KASBON ───────────────────────────────────────────────────────── */}

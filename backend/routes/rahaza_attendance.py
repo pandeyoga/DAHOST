@@ -465,6 +465,12 @@ async def _build_att_patch(db, existing: dict, body: dict, user: dict) -> dict:
         cin = upd["clock_in"] = _as_dt(body.get("clock_in"))
     if "clock_out" in body:
         cout = upd["clock_out"] = _as_dt(body.get("clock_out"))
+    # 30 Nov 2026 (owner: "hasil export ini tetap bisa dikoreksi"): jam yang DIUBAH HR bersumber "hr" sehingga unggah
+    # ulang file mesin (core.fingerprint_import hanya menimpa jam bersumber "fingerprint") tidak menimpanya.
+    from core.attendance_rules import _aware
+    for k in ("clock_in", "clock_out"):
+        if k in upd and _aware(upd[k]) != _aware(existing.get(k)):
+            upd[f"{k}_source"] = "hr" if upd[k] else None
     if body.get("hours_worked") not in (None, ""):
         upd["hours_worked"] = round(max(0.0, float(body["hours_worked"])), 2)
     elif "clock_in" in body or "clock_out" in body:
