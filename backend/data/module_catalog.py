@@ -382,6 +382,11 @@ MODULES: list[dict] = [
         "/api/rahaza/salary-adjustments", "/api/payroll/automation"], _ALL,
        {"view": ["hr.payroll.view"], "manage": ["payroll.manage", "salary.manage"], "approve": ["hr.approve"]},
        extras=[("hr.payroll.run", "run", "Jalankan payroll (borongan/mingguan/bulanan)")]),
+    # 30 Nov 2026 (owner: "yang boleh HR dan izin … pastikan izinnya ada dan bisa dikonfigurasi") — aturan potongan
+    # kehadiran (terlambat, izin, sakit, alpa, setengah hari) per kelompok staf: kotak centang sendiri.
+    _m("hr", "hr_payroll_rules", "Aturan Kehadiran & Potongan Gaji", [],
+       ["/api/rahaza/payroll-attendance-rules"], ("view", "edit"),
+       {"view": ["hr.payroll_rules.view"], "manage": ["hr.payroll_rules.manage"]}),
     # Pintu menu lintas-portal: modul tanpa path API (API-nya dijaga modul pemilik di portal lain).
     _m("finance", "fin_settlement", "Penyelesaian Perjalanan Dinas (menu Keuangan)", ["fin-settlement-queue"], (),
        _VAE, {"view": ["fin.expense.view"], "approve": ["finance.approve"]}),
@@ -529,6 +534,10 @@ MODULE_BY_ID = {m["id"]: m for m in MODULES}
 # 13 Nov 2026 — aturan PER ENDPOINT, dicek SEBELUM pencocokan prefix: aksi yang path-nya milik modul lain tetapi
 # perlu kotak centang sendiri. (METHOD, regex path penuh, modul, aksi). Satu-satunya tempat memetakan pengecualian.
 ENDPOINT_RULES: list[tuple[str, str, str, str]] = [
+    # 30 Nov 2026 — aturan kehadiran: contoh hitung & dampak = baca (POST tanpa menulis); kelompok baru = Ubah.
+    ("POST", r"/api/rahaza/payroll-attendance-rules/preview", "hr_payroll_rules", "view"),
+    ("POST", r"/api/rahaza/payroll-attendance-rules/[^/]+/impact-preview", "hr_payroll_rules", "view"),
+    ("POST", r"/api/rahaza/payroll-attendance-rules/groups", "hr_payroll_rules", "edit"),
     # Pemeriksaan QC penerimaan = keputusan (lulus/tolak barang), bukan sekadar "Tambah".
     ("POST", r"/api/rahaza/grn-qc/inspect/[^/]+", "wh_receiving", "approve"),
     # Uang keluar → Keuangan › Pembayaran & Pencairan Uang (K25).
@@ -804,6 +813,7 @@ _TANPA_OTOMATIS_RX = [(set(m.split("|")), re.compile(p + r"/?"), mid, alasan) fo
 MODUL_TANPA_IKUT_OTOMATIS: dict[str, str] = {
     # Gaji & struktur gaji: sama alasannya dengan K33 (Laporan Eksekutif dipisah karena memuat total gaji).
     "hr_payroll": "Data gaji hanya terbuka lewat centang 'Penggajian & Struktur Gaji' sendiri.",
+    "hr_payroll_rules": "Aturan potongan gaji dicentang sendiri (keputusan owner 30 Nov).",
     "fin_exec_report": "Laporan Eksekutif memuat total gaji, jadi dicentang sendiri (keputusan owner K33).",
     # 14 Nov 2026 (tahap 2): "Input atas nama CMT" berdampak langsung ke tagihan CMT — kotak centang sendiri.
     "prod_cmt_override": "Input atas nama Vendor CMT berdampak ke tagihan CMT, jadi dicentang sendiri.",

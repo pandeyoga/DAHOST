@@ -220,18 +220,17 @@ class TestOnboardingKaryawan:
 
 # ── 7 · Pesan validasi potongan terlambat ──────────────────────────────────────
 class TestPesanPengaturanPayroll:
-    def test_tanpa_istilah_program(self, monkeypatch):
-        from routes import rahaza_payroll_settings as ps
-
-        async def _hr(request):
-            return {"id": "u", "name": "HR", "role": "hr"}
-        monkeypatch.setattr(ps, "_require_hr", _hr)
-        monkeypatch.setattr(ps, "get_db", lambda: FakeDB())
-        from _fake_mongo import FakeRequest
-        with pytest.raises(HTTPException) as e:
-            run(ps.set_late_penalty(FakeRequest({"enabled": True, "mode": "per_minute", "amount_per_minute": 0})))
-        assert "per_minute" not in e.value.detail and "amount_per_minute" not in e.value.detail
-        assert "per menit" in e.value.detail
+    def test_tanpa_istilah_program(self):
+        # 30 Nov 2026: aturan terlambat pindah ke Aturan Kehadiran & Potongan (core.aturan_kehadiran).
+        from core import aturan_kehadiran as ak
+        for salah in ({"telat": {"cara": "per_minute"}}, {"kejadian": {"alpa": {"potong": "2"}}},
+                      {"telat": {"rp_per_menit": "abc"}}):
+            with pytest.raises(ValueError) as e:
+                ak.normalisasi(salah)
+            assert "_" not in str(e.value), str(e.value)
+        with pytest.raises(ValueError) as e:
+            ak.normalisasi({"telat": {"rp_per_menit": -1}})
+        assert "per menit" in str(e.value)
 
 
 # ── 8 · Perjalanan dinas: tarif per diem bawaan satu sumber ────────────────────

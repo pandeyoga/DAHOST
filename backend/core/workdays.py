@@ -43,6 +43,34 @@ def awal_periode_berikut(hari: date, hari_cutoff: int = DEFAULT_HARI_CUTOFF) -> 
     return _tanggal_mulai(y, m, hari_cutoff)
 
 
+def bulan_gaji_dari(hari: date, hari_cutoff: int = DEFAULT_HARI_CUTOFF) -> str:
+    """Bulan gaji ('YYYY-MM') tempat `hari` jatuh: tanggal > cut-off ikut bulan berikutnya (26 Nov → 2026-12)."""
+    d = _to_date(hari)
+    if d.day <= int(hari_cutoff):
+        return f"{d.year:04d}-{d.month:02d}"
+    y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    return f"{y:04d}-{m:02d}"
+
+
+def periode_gaji(bulan_gaji: str, hari_cutoff: int = DEFAULT_HARI_CUTOFF) -> tuple[str, str]:
+    """Rentang absen bulan gaji: ('2026-11', 25) → ('2026-10-26', '2026-11-25')."""
+    from calendar import monthrange
+    y, m = int(bulan_gaji[:4]), int(bulan_gaji[5:7])
+    py, pm = (y - 1, 12) if m == 1 else (y, m - 1)
+    akhir = date(y, m, min(int(hari_cutoff), monthrange(y, m)[1]))
+    return _tanggal_mulai(py, pm, hari_cutoff).isoformat(), akhir.isoformat()
+
+
+async def hari_cutoff(db) -> int:
+    """Tanggal cut-off absen dari pengaturan kalender kerja (bawaan 25; owner 30 Nov 2026)."""
+    doc = await db.rahaza_payroll_settings.find_one({"key": WORK_CALENDAR_KEY}, {"_id": 0, "hari_cutoff": 1}) or {}
+    try:
+        n = int(doc.get("hari_cutoff") or DEFAULT_HARI_CUTOFF)
+    except (TypeError, ValueError):
+        n = DEFAULT_HARI_CUTOFF
+    return max(1, min(28, n))
+
+
 def off_weekdays_for(work_days_per_week: int) -> frozenset[int]:
     """Hari libur mingguan (0=Senin … 6=Minggu). 6 hari kerja → Minggu libur; 5 → Sabtu+Minggu."""
     n = max(1, min(7, int(work_days_per_week or DEFAULT_WORK_DAYS_PER_WEEK)))
