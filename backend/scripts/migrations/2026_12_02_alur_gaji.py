@@ -8,11 +8,15 @@ Sekarang tiap langkah punya kotak centang sendiri (`data/module_catalog.py`):
   - Bayar / batal bayar gaji, BPJS, PPh 21 = Keuangan › Pembayaran & Pencairan Uang › Setujui.
 
 Langkah (idempoten, hanya MENAMBAH):
-  1. Centang Cek gaji untuk peran yang memegang Setujui Pembayaran & Pencairan Uang (Accounting/Keuangan).
+  1. Centang Cek gaji (+ Lihat Penggajian bila belum, supaya layar proses gajinya bisa dibuka — Q8: hanya total &
+     nilai transfer) untuk peran KEUANGAN: memegang Setujui Pembayaran & Pencairan Uang tetapi TIDAK memegang Ubah
+     Penggajian. Data server 30 Nov: dua peran HR juga memegang Pencairan (kasbon) — mereka tidak menjadi pemeriksa.
   2. Centang Setujui final TIDAK diberikan ke peran mana pun: owner/superadmin/admin sudah selalu boleh. Pemilik bisa
      memberikannya ke peran lain di Kontrol Akses.
   3. Peran yang memegang Setujui Penggajian lama HANYA dilaporkan (tidak dicabut): centang itu tetap dipakai untuk
      persetujuan kenaikan gaji & posting ulang jurnal, tetapi tidak lagi bisa memfinalkan atau membayar gaji.
+  4. Peran HR (Ubah Penggajian) yang juga memegang Pencairan HANYA dilaporkan: mereka masih bisa membayar gaji —
+     keputusan pemilik (cabut di Kontrol Akses bila pembayaran gaji hanya oleh Keuangan).
 Hanya mencetak nama peran, jumlah akun, dan kunci. Bawaan PRATINJAU; tulis dengan --apply (backup DB dulu).
 
 Runbook (VPS):
@@ -34,18 +38,23 @@ PELAKU = {'id': 'migrasi-2026-12-02-alur-gaji', 'name': 'Skrip alur gaji', 'role
 KUNCI_BAYAR = "mod.fin_pencairan.approve"
 KUNCI_CEK = "mod.hr_payroll_check.approve"
 KUNCI_SETUJUI_LAMA = "mod.hr_payroll.approve"
+KUNCI_UBAH_GAJI = "mod.hr_payroll.edit"
+KUNCI_LIHAT_GAJI = "mod.hr_payroll.view"
 
 
 def usulan_centang(keys: list) -> list:
-    """Centang baru untuk satu peran (fungsi murni): pemegang Setujui Pembayaran & Pencairan mendapat Cek gaji."""
+    """Centang baru untuk satu peran (fungsi murni): peran Keuangan (Pencairan, bukan Ubah Penggajian) mendapat Cek gaji
+    + Lihat Penggajian."""
     keys = set(keys or [])
-    return [KUNCI_CEK] if KUNCI_BAYAR in keys and KUNCI_CEK not in keys else []
+    if KUNCI_BAYAR not in keys or KUNCI_UBAH_GAJI in keys:
+        return []
+    return sorted({KUNCI_LIHAT_GAJI, KUNCI_CEK} - keys)
 
 
 async def run(db, apply: bool = False) -> dict:
     from routes.shared import SUPER_ROLES
     print(f"[alur-gaji] {'TULIS' if apply else 'PRATINJAU (tanpa perubahan — tambahkan --apply untuk menulis)'}")
-    out = {'peran_berubah': 0, 'centang_baru': 0, 'setujui_lama': []}
+    out = {'peran_berubah': 0, 'centang_baru': 0, 'setujui_lama': [], 'hr_bisa_bayar': []}
     akun = {}
     for u in await db.users.find({'is_active': {'$ne': False}}, {'_id': 0, 'role': 1}).to_list(20000):
         k = str(u.get('role') or '').lower()
@@ -61,10 +70,14 @@ async def run(db, apply: bool = False) -> dict:
             out['setujui_lama'].append(nama)
             print(f"- Peran {nama} ({akun.get(nama.lower(), 0)} akun aktif): Setujui Penggajian tetap ada, tetapi "
                   "tidak lagi bisa memfinalkan atau membayar gaji")
+        if KUNCI_UBAH_GAJI in keys and KUNCI_BAYAR in keys:
+            out['hr_bisa_bayar'].append(nama)
+            print(f"- Peran {nama} ({akun.get(nama.lower(), 0)} akun aktif): memegang Ubah Penggajian DAN Pencairan — "
+                  "masih bisa membayar gaji; bukan pemeriksa (keputusan pemilik)")
         baru = usulan_centang(keys)
         if not baru:
             continue
-        print(f"- Peran {nama} ({akun.get(nama.lower(), 0)} akun aktif): +{', '.join(baru)} (Cek gaji)")
+        print(f"- Peran {nama} ({akun.get(nama.lower(), 0)} akun aktif): +{', '.join(baru)} (Cek gaji Accounting)")
         out['peran_berubah'] += 1
         out['centang_baru'] += len(baru)
         if apply:
@@ -75,7 +88,7 @@ async def run(db, apply: bool = False) -> dict:
                             before={'name': nama, 'permissions': sorted(keys)},
                             after={'name': nama, 'permissions': sorted(set(keys) | set(baru))}, user=PELAKU)
     print(f"Ringkas: {out['peran_berubah']} peran · {out['centang_baru']} centang baru · "
-          f"{len(out['setujui_lama'])} peran ber-Setujui Penggajian lama"
+          f"{len(out['setujui_lama'])} peran ber-Setujui Penggajian lama · {len(out['hr_bisa_bayar'])} peran HR bisa bayar"
           + (" (DITULIS)" if apply else " (belum ditulis)"))
     return out
 

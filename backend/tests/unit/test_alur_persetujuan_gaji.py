@@ -287,30 +287,42 @@ def _mig():
 
 
 def _db_peran():
+    # Data server 30 Nov: dua peran HR ikut memegang Setujui Pembayaran & Pencairan (kasbon) — mereka TIDAK boleh
+    # mendapat Cek gaji (pemeriksa = Accounting). Peran Keuangan belum punya Lihat Penggajian.
     db = FakeDB()
-    db.roles.docs = [{"id": "r-hr", "name": "hr"}, {"id": "r-acc", "name": "accounting"},
+    db.roles.docs = [{"id": "r-hr", "name": "hr"}, {"id": "r-hrg", "name": "HR Generalist"},
+                     {"id": "r-acc", "name": "Accounting"}, {"id": "r-fin", "name": "Finance"},
                      {"id": "r-sa", "name": "superadmin"}]
     db.role_permissions.docs = [
         {"id": "p1", "role_id": "r-hr", "permission_key": "mod.hr_payroll.approve"},
-        {"id": "p2", "role_id": "r-acc", "permission_key": BAYAR},
-        {"id": "p3", "role_id": "r-acc", "permission_key": "mod.hr_payroll.view"},
+        {"id": "p2", "role_id": "r-hrg", "permission_key": BAYAR},
+        {"id": "p3", "role_id": "r-hrg", "permission_key": "mod.hr_payroll.edit"},
+        {"id": "p4", "role_id": "r-acc", "permission_key": BAYAR},
+        {"id": "p5", "role_id": "r-fin", "permission_key": BAYAR},
+        {"id": "p6", "role_id": "r-fin", "permission_key": "mod.hr_payroll.view"},
     ]
-    db.users.docs = [{"id": "u1", "role": "accounting", "is_active": True}]
+    db.users.docs = [{"id": "u1", "role": "Accounting", "is_active": True}]
     return db
+
+
+def _kunci(db, rid):
+    return {p["permission_key"] for p in db.role_permissions.docs if p["role_id"] == rid}
 
 
 def test_migrasi_alur_gaji_idempoten():
     mig = _mig()
-    assert mig.usulan_centang([BAYAR]) == [CEK]
+    assert mig.usulan_centang([BAYAR]) == ["mod.hr_payroll.view", CEK]
+    assert mig.usulan_centang([BAYAR, "mod.hr_payroll.view"]) == [CEK]
+    assert mig.usulan_centang([BAYAR, "mod.hr_payroll.edit"]) == []          # peran HR penggajian: bukan pemeriksa
     assert mig.usulan_centang(["mod.hr_payroll.view"]) == []
     db = _db_peran()
     first = run(mig.run(db, apply=True))
-    assert first["peran_berubah"] == 1 and first["centang_baru"] == 1
-    assert first["setujui_lama"] == ["hr"]                     # hanya dilaporkan: tidak lagi bisa final/bayar
-    acc = {p["permission_key"] for p in db.role_permissions.docs if p["role_id"] == "r-acc"}
-    assert CEK in acc
-    hr = {p["permission_key"] for p in db.role_permissions.docs if p["role_id"] == "r-hr"}
-    assert "mod.hr_payroll.approve" in hr                      # tetap dipakai persetujuan kenaikan gaji
+    assert first["peran_berubah"] == 2 and first["centang_baru"] == 3
+    assert sorted(first["setujui_lama"]) == ["hr"]             # hanya dilaporkan: tidak lagi bisa final/bayar
+    assert first["hr_bisa_bayar"] == ["HR Generalist"]         # dilaporkan ke pemilik: HR masih bisa membayar gaji
+    assert {CEK, "mod.hr_payroll.view"} <= _kunci(db, "r-acc") and CEK in _kunci(db, "r-fin")
+    assert CEK not in _kunci(db, "r-hrg")
+    assert "mod.hr_payroll.approve" in _kunci(db, "r-hr")      # tetap dipakai persetujuan kenaikan gaji
     again = run(mig.run(db, apply=True))
     assert again["peran_berubah"] == 0 and again["centang_baru"] == 0
 
@@ -320,7 +332,7 @@ def test_migrasi_pratinjau_tidak_menulis():
     db = _db_peran()
     before = len(db.role_permissions.docs)
     out = run(mig.run(db, apply=False))
-    assert out["centang_baru"] == 1 and len(db.role_permissions.docs) == before
+    assert out["centang_baru"] == 3 and len(db.role_permissions.docs) == before
 
 
 # ── tanda "sudah dicek" per staf (HR, sebelum Accounting mengecek) ─────────────────────────────────────
