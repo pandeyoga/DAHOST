@@ -1958,8 +1958,8 @@ async def post_inventory_receive(db, movement: dict, user: dict) -> dict:
         await _save_source_posting_result(db, "rahaza_material_movements", mv_id, result)
         return result
 
-    try:
-        je_date = datetime.fromisoformat(str(movement.get("timestamp") or movement.get("created_at") or _now()).replace("Z", "+00:00")).date()
+    try:  # tanggal kalender WIB dari stempel UTC (buku = bulan kalender WIB), bukan hari UTC
+        je_date = date.fromisoformat(wib_date_of(movement.get("timestamp") or movement.get("created_at")) or wib_date_str())
     except Exception:
         je_date = today_wib()
     memo = f"Material Receive · {movement.get('material_name') or movement.get('material_id')}"
@@ -2059,7 +2059,7 @@ async def post_inventory_issue(db, mi: dict, user: dict) -> dict:
             "items": [{**it, "unit_cost_applied": cost_by_mat.get(it.get("material_id"), it.get("unit_cost_applied"))} for it in items_mi]}})
 
     try:
-        je_date = datetime.fromisoformat(str(mi.get("issued_at") or mi.get("created_at") or _now()).replace("Z", "+00:00")).date()
+        je_date = date.fromisoformat(wib_date_of(mi.get("issued_at") or mi.get("created_at")) or wib_date_str())
     except Exception:
         je_date = today_wib()
     if maklon:
@@ -2150,8 +2150,7 @@ async def post_accessory_issue(db, mv: dict, user: dict) -> dict:
         return result
 
     try:
-        je_date = datetime.fromisoformat(
-            str(mv.get("created_at") or _now()).replace("Z", "+00:00")).date()
+        je_date = date.fromisoformat(wib_date_of(mv.get("created_at")) or wib_date_str())
     except Exception:
         je_date = today_wib()
     memo = f"Pemakaian Aksesoris · {mv.get('material_name') or mv.get('material_id')} · {qty}"
@@ -2240,7 +2239,7 @@ async def post_inventory_adjust(db, movement: dict, user: dict) -> dict:
         return result
 
     try:
-        je_date = datetime.fromisoformat(str(movement.get("timestamp") or movement.get("created_at") or _now()).replace("Z", "+00:00")).date()
+        je_date = date.fromisoformat(wib_date_of(movement.get("timestamp") or movement.get("created_at")) or wib_date_str())
     except Exception:
         je_date = today_wib()
     
@@ -2273,8 +2272,10 @@ async def post_inventory_adjust(db, movement: dict, user: dict) -> dict:
 
 
 def _je_date_of(value) -> date:
+    """Tanggal jurnal = tanggal kalender WIB dari stempel tersimpan (UTC). 30 Nov 2026: dulu hari UTC — kejadian
+    00:00–06:59 WIB tgl 1 masuk bulan LALU. Tanggal isian 'YYYY-MM-DD' tetap apa adanya (`wib_date_of`)."""
     try:
-        return datetime.fromisoformat(str(value or _now()).replace("Z", "+00:00")).date()
+        return date.fromisoformat(wib_date_of(value) or wib_date_str())
     except Exception:
         return today_wib()
 
@@ -2456,7 +2457,7 @@ async def post_cogs_shipment(db, shipment: dict, user: dict) -> dict:
         return result
 
     try:
-        je_date = datetime.fromisoformat(str(shipment.get("dispatched_at") or shipment.get("shipment_date") or _now()).replace("Z", "+00:00")).date()
+        je_date = date.fromisoformat(wib_date_of(shipment.get("dispatched_at") or shipment.get("shipment_date")) or wib_date_str())
     except Exception:
         je_date = today_wib()
     basis_label = cogs_basis_label(basis)
@@ -3348,11 +3349,12 @@ async def post_wip_to_fg_on_cmt_receipt(db, receipt: dict, layer_ids: list, user
                                           " (harga bahan/upah PO belum terisi).")),
                             "layer_count": len(layers)})
     je_date = today_wib()
-    # koreksi (suffix) dibukukan pada hari koreksinya, bukan tanggal QC lama (periode bisa sudah tutup)
+    # koreksi (suffix) dibukukan pada hari koreksinya, bukan tanggal QC lama (periode bisa sudah tutup).
+    # Stempel QC/setuju/terima = UTC → tanggal kalender WIB; `receipt_date` isian 'YYYY-MM-DD' tetap apa adanya.
     for k in (() if suffix else ("qc_completed_at", "approved_at", "received_at", "receipt_date")):
         if receipt.get(k):
             try:
-                je_date = date.fromisoformat(str(receipt[k])[:10])
+                je_date = date.fromisoformat(wib_date_of(receipt[k]))
                 break
             except Exception:
                 continue
@@ -3686,7 +3688,7 @@ async def post_cogs_on_buyer_dispatch(db, shipment: dict, dispatch_items: list,
                            "isi biaya jahit SPK + BOM-nya dulu supaya COGS bisa dibukukan.")}
 
     try:
-        je_date = datetime.fromisoformat(str(shipment.get("dispatched_at") or shipment.get("shipment_date") or _now()).replace("Z", "+00:00")).date()
+        je_date = date.fromisoformat(wib_date_of(shipment.get("dispatched_at") or shipment.get("shipment_date")) or wib_date_str())
     except Exception:
         je_date = today_wib()
 

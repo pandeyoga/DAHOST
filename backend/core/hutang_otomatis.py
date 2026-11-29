@@ -28,9 +28,12 @@ def _now():
 
 
 def _tgl(v) -> str | None:
+    """Tanggal tagihan dari stempel terima gudang (UTC) = tanggal kalender WIB. 30 Nov 2026: dulu `[:10]` = hari UTC,
+    barang diterima 00:00–06:59 WIB tgl 1 tertagih bulan lalu. Tanggal isian 'YYYY-MM-DD' tetap apa adanya."""
     if not v:
         return None
-    return (v.isoformat() if hasattr(v, "isoformat") else str(v))[:10]
+    from utils.waktu import wib_date_of
+    return wib_date_of(v) or None
 
 
 async def tagih_penerimaan(db, receipt_id: str, user: dict) -> dict:
