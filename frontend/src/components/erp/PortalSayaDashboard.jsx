@@ -11,7 +11,7 @@ import { Banknote, Bell, BookOpen, Calendar, Target, User } from 'lucide-react';
 import { GlassCard } from '@/components/ui/glass';
 import { Button } from '@/components/ui/button';
 import TabelData from '@/components/ui/tabel-data';
-import { formatDateTimeID, formatRupiah } from '@/lib/format';
+import { formatDateID, formatDateTimeID, formatRupiah } from '@/lib/format';
 import PageLayout from './layout/PageLayout';
 import { EmptyState, Notice, StatTile } from './moduleAtoms';
 import KewajibanSayaCard from './pantau-staf/KewajibanSayaCard';
@@ -76,8 +76,9 @@ export default function PortalSayaDashboard({ user, headers, onNavigate }) {
         <StatTile label="Gaji bersih terakhir" value={data.last_payslip ? formatRupiah(data.last_payslip.net_pay) : '—'}
           sub={data.last_payslip ? `Periode ${data.last_payslip.period}` : (linked ? 'Belum ada slip gaji' : belumTerhubung)}
           onClick={() => onNavigate?.('portal-payslip')} hint="Buka Slip Gaji" testId="stat-gaji" />
-        <StatTile label="Hadir bulan ini" value={linked ? `${att.hadir ?? 0} hari` : '—'}
-          sub={linked ? `Izin ${att.izin ?? 0} · sakit ${att.sakit ?? 0} · alfa ${att.alfa ?? 0}` : belumTerhubung}
+        {/* 30 Nov 2026 (cut-off 26–25): dihitung sejak awal periode gaji berjalan, mis. 26 Nov */}
+        <StatTile label="Hadir periode gaji ini" value={linked ? `${att.hadir ?? 0} hari` : '—'}
+          sub={linked ? `${data.periode_absensi?.dari ? `Sejak ${formatDateID(data.periode_absensi.dari)} · ` : ''}izin ${att.izin ?? 0} · sakit ${att.sakit ?? 0} · alfa ${att.alfa ?? 0}` : belumTerhubung}
           onClick={() => onNavigate?.('portal-absen')} hint="Buka Absen Saya" testId="stat-hadir" />
         <StatTile label="Training selesai" value={training.enrolled ? `${training.completed ?? 0} dari ${training.enrolled}` : '—'}
           sub={training.enrolled ? `${training.pct ?? 0}% selesai` : 'Belum terdaftar di training'}

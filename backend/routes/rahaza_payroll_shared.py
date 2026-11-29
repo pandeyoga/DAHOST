@@ -564,6 +564,13 @@ def _slip_tax_figures(s: dict) -> dict:
             "er": {k: float(er.get(k) or 0) for k in ("kes", "jht", "jp", "jkk", "jkm")}}
 
 
+def _satu_bulan_sebelum(d: date) -> date:
+    """Tanggal yang sama sebulan sebelumnya (dijepit ke akhir bulan: 31 Mar → 28/29 Feb)."""
+    import calendar
+    y, m = (d.year - 1, 12) if d.month == 1 else (d.year, d.month - 1)
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
 def pph21_line(*, pph_cfg: dict, figs: list, tax_month: str, taxable: float, jht_jp_this: float, emp: dict,
                scheme: str, pt: date, end: date | None) -> dict:
     """PPh21 satu slip — SATU rumus untuk mesin hitung slip dan penyesuaian slip (2026-11-09, H3).
@@ -582,7 +589,9 @@ def pph21_line(*, pph_cfg: dict, figs: list, tax_month: str, taxable: float, jht
     detail = {**ter, "prior_withheld_month": _round(pm_pph), "ptkp_code": ptkp, "has_tax_id": not no_id}
     label = f"PPh21 TER {ter['category']} ({_pct(ter['rate'])})"
     warnings = []
-    last_month = pt.month == 12 or bool(end and end.year == pt.year and end.month == pt.month and end <= pt)
+    # 30 Nov 2026 (cut-off 26–25): bulan terakhir bekerja = periode gaji yang MEMUAT tanggal keluar, yaitu
+    # (akhir periode − 1 bulan, akhir periode]. Dulu bulan kalender yang sama → resign 26–31 tidak pernah dihitung setahun.
+    last_month = pt.month == 12 or bool(end and _satu_bulan_sebelum(pt) < end <= pt)
     if scheme == "monthly" and pph_cfg.get("december_true_up") and last_month:
         months = {f["tax_month"] for f in figs} | {tax_month}
         ann = pph21_annual(sum(f["taxable"] for f in figs) + taxable,

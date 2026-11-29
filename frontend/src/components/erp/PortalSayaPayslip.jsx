@@ -20,8 +20,9 @@ import { EmptyState, Notice, StatTile } from './moduleAtoms';
 const API = process.env.REACT_APP_BACKEND_URL;
 const fmt = (n) => formatRupiah(n || 0);
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+// 30 Nov 2026 (cut-off 26–25): bulan gaji = bulan tanggal AKHIR periode (26 Okt – 25 Nov = November).
 const labelPeriode = (slip) => {
-  const ym = String(slip.period_from || '').slice(0, 7);
+  const ym = String(slip.period_to || slip.period_from || '').slice(0, 7);
   const [y, m] = ym.split('-').map(Number);
   return y && m ? `${BULAN[m - 1]} ${y}` : 'Periode tidak diketahui';
 };

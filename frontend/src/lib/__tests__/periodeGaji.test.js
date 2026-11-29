@@ -18,3 +18,10 @@ test('label bulan gaji', () => {
   expect(labelPeriodeGaji('2026-12-26', '2027-01-25')).toBe('Gaji Januari 2027 (26 Des – 25 Jan)');
   expect(labelPeriodeGaji('', '')).toBe('');
 });
+
+test('periode gaji berjalan (memuat hari ini) untuk rekap absen', () => {
+  const { periodeGajiBerjalanWIB } = require('../waktu');
+  expect(periodeGajiBerjalanWIB(wib('2026-11-20'))).toEqual({ from: '2026-10-26', to: '2026-11-25', bulan: '2026-11' });
+  expect(periodeGajiBerjalanWIB(wib('2026-11-26'))).toEqual({ from: '2026-11-26', to: '2026-12-25', bulan: '2026-12' });
+  expect(periodeGajiBerjalanWIB(wib('2026-12-30'))).toEqual({ from: '2026-12-26', to: '2027-01-25', bulan: '2027-01' });
+});

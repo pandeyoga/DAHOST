@@ -249,6 +249,13 @@ export function periodeGajiTerakhirWIB(now = new Date(), hariCutoff = 25) {
   return periodeGajiDari(d > hariCutoff ? ym : addMonthsYM(ym, -1), hariCutoff);
 }
 
+/** Periode gaji yang MEMUAT hari ini (tanggal WIB): 1–25 → bulan ini, 26–31 → bulan berikutnya (26 Nov – 25 Des). */
+export function periodeGajiBerjalanWIB(now = new Date(), hariCutoff = 25) {
+  const { d } = wibDateParts(now);
+  const ym = thisMonthWIB(now);
+  return periodeGajiDari(d > hariCutoff ? addMonthsYM(ym, 1) : ym, hariCutoff);
+}
+
 /** "Gaji November 2026 (26 Okt – 25 Nov)" — bulan gaji = bulan tanggal akhir periode. */
 export function labelPeriodeGaji(dari, sampai) {
   if (!dari || !sampai) return '';
