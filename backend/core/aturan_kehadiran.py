@@ -257,7 +257,14 @@ def efek_kejadian(baris: str, aturan: dict, gaji_hari: float, setengah: bool = F
     else:
         bobot = float(r.get("potong") or 0) * faktor
         rp = bobot * gaji_hari
-    return {"potong_rp": int(round(rp)), "bobot": bobot, "uang_harian": r.get("uang_harian") == "dibayar",
+    # Tinjauan 30 Nov: izin/sakit/cuti DIBAYAR setengah hari → uang harian mengikuti baris "setengah hari" (staf
+    # masih masuk setengah hari). Dulu baris "dengan bukti" (uang harian hilang) → setengah hari dibayar kehilangan
+    # uang makan, sedangkan setengah hari TIDAK dibayar mendapatkannya.
+    r_uang = r
+    if setengah and baris in ("izin_dengan_bukti", "sakit_dengan_surat", "cuti_dibayar"):
+        r_uang = ((aturan.get("kejadian") or {}).get("setengah_hari")
+                  or DEFAULT_ATURAN["kejadian"]["setengah_hari"])
+    return {"potong_rp": int(round(rp)), "bobot": bobot, "uang_harian": r_uang.get("uang_harian") == "dibayar",
             "bonus_hangus": r.get("bonus") == "hangus"}
 
 

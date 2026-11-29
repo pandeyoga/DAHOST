@@ -251,10 +251,13 @@ class TestAksesGaji:
         self._seed(db)
         as_user(monkeypatch, AKUNTAN)
         out = run(runs.get_run("r1", FakeRequest()))
-        assert out["detail_hidden"] and out["payslips"] == [] and "warnings" not in out["run"]
+        # 30 Nov 2026 (spek 6.4, Cek gaji Accounting): peringatan + kasbon per staf + total per komponen ikut tampil;
+        # rincian komponen per orang tetap tersembunyi.
+        assert out["detail_hidden"] and out["payslips"] == [] and out["run"]["warnings"][0]["message"] == "x"
         assert out["transfers"] == [{"id": "s1", "employee_id": "emp-a", "employee_code": "E01",
                                      "employee_name": "Ani", "department": "", "bank_name": "BCA",
-                                     "bank_account_number": "1234567890", "net_pay": 5_000_000.0}]
+                                     "bank_account_number": "1234567890", "net_pay": 5_000_000.0, "kasbon": 0}]
+        assert out["ringkasan"]["potongan"]["pph21"] == 50_000
 
     def test_hr_penggajian_melihat_rincian_dan_staf_hr_ditolak(self, db, monkeypatch):
         self._seed(db)
@@ -798,7 +801,8 @@ class TestKuotaCuti:
         self._lv(db, "lt-ct", "2026-11-11")
         e = _err(le.approve_leave_request(db, "lv1", dict(HR)))
         assert e.status_code == 400 and "15/03/2027" in e.detail
-        run(le.approve_leave_request(db, "lv1", dict(HR), pay_decision="unpaid"))   # tetap bisa tidak dibayar
+        # tetap bisa tidak dibayar; 30 Nov 2026: berbeda dari usulan → alasan wajib (spek 6.2)
+        run(le.approve_leave_request(db, "lv1", dict(HR), pay_decision="unpaid", notes="Belum 12 bulan bekerja"))
         snap = run(balances.balance_snapshot(db, "emp-b", "lt-ct", 2026, lt=LT_CUTI))
         assert snap["allocated"] == 0
         assert run(balances.balance_snapshot(db, "emp-b", "lt-ct", 2027, lt=LT_CUTI))["allocated"] == 12   # penuh

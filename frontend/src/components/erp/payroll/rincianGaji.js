@@ -115,6 +115,7 @@ export function rincianHari(h = {}) {
   if (Number(h.jam_lembur || 0) > 0) out.push({ label: 'Lembur dibayar', nilai: jam(h.jam_lembur) });
   if (h.pengajuan_id) out.push({ label: 'Pengajuan', nilai: 'Ada (cuti/izin/sakit)' });
   if (h.keputusan_hr) out.push({ label: 'Keputusan HR', nilai: h.keputusan_hr === 'dibayar' ? 'Dibayar' : 'Tidak dibayar' });
+  if (h.alasan_keputusan) out.push({ label: 'Alasan keputusan HR', nilai: h.alasan_keputusan });
   (h.potong || []).filter(p => angka(p.rp)).forEach(p => out.push({ label: LABEL_POTONG[p.jenis] || 'Potongan', nilai: rupiah(p.rp) }));
   if (h.bonus_hangus) out.push({ label: 'Bonus kehadiran', nilai: 'Hangus' });
   if (h.status === 'tanpa_catatan') out.push({ label: 'Perlu tindakan', nilai: 'HR memilih statusnya (alpa, hadir, izin, sakit)' });

@@ -2,6 +2,8 @@
  * Dampak aturan draf ke gaji periode berjalan (30 Nov 2026) — panel di halaman (bukan popup), sebelum disimpan.
  * Data dari POST /api/rahaza/payroll-attendance-rules/{kelompok}/impact-preview (dihitung mesin gaji, tanpa menulis).
  */
+import { X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import TabelData from '@/components/ui/tabel-data';
 import { DetailPanel } from '../layout/PageLayout';
 import { EmptyState, StatTile } from '../moduleAtoms';
@@ -12,7 +14,12 @@ const selisihTeks = (v) => (v === 0 ? 'Sama' : `${v > 0 ? '+' : '−'} ${rupiah(
 export default function DampakAturanPanel({ data, labelPeriode, onClose }) {
   const staf = data?.staf || [];
   return (
-    <DetailPanel title="Dampak ke gaji periode berjalan" onClose={onClose} testId="dampak-aturan"
+    // Tinjauan 30 Nov: tanpa `onClose` DetailPanel tampil DI HALAMAN (dengan onClose ia menjadi popup) — tombol tutup
+    // diletakkan di `actions` (AGENTS.md aturan 2: tabel/detail dibuka di halaman).
+    <DetailPanel title="Dampak ke gaji periode berjalan" testId="dampak-aturan"
+      actions={onClose && (
+        <Button variant="outline" size="icon" onClick={onClose} title="Tutup dampak" aria-label="Tutup dampak"
+          data-testid="dampak-aturan-tutup"><X /></Button>)}
       description={`${labelPeriode} · dihitung dari absensi yang sudah tercatat; belum disimpan.`}>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatTile label="Total bersih sekarang" value={rupiah(data?.total_sekarang)} />

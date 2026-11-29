@@ -13,6 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { formatTanggalID } from '@/components/ui/date-picker';
 import SmartNativeSelect from '@/components/ui/smart-native-select';
 import TabelData from '@/components/ui/tabel-data';
+import { todayWIB } from '../../../lib/waktu';
 import { Notice } from '../moduleAtoms';
 
 const PILIHAN = [
@@ -24,12 +25,19 @@ const PILIHAN = [
 const tglPendek = (iso) => (formatTanggalID(iso) || iso).replace(/\s\d{4}$/, '');
 const kunciHari = (empId, tanggal) => `${empId}|${tanggal}`;
 
+/** Hari tanpa catatan satu slip: daftar slip + rincian harian yang sudah lewat (sama dengan pemeriksaan Ajukan). */
+export function hariTanpaCatatan(slip = {}, hariIni = todayWIB()) {
+  const dariHarian = (slip.harian || []).filter((h) => h.status === 'tanpa_catatan' && String(h.tanggal) <= hariIni)
+    .map((h) => h.tanggal);
+  return [...new Set([...(slip.tanpa_catatan || []), ...dariHarian])].sort();
+}
+
 /** Satu baris per staf yang masih punya hari tanpa catatan. */
-export function grupTanpaCatatan(payslips = []) {
-  return payslips.filter((s) => (s.tanpa_catatan || []).length).map((s) => ({
+export function grupTanpaCatatan(payslips = [], hariIni = todayWIB()) {
+  return payslips.map((s) => ({
     id: s.employee_id, employee_id: s.employee_id, employee_name: s.employee_name || s.employee_code || '',
-    employee_code: s.employee_code || '', tanggal: [...s.tanpa_catatan].sort(),
-  }));
+    employee_code: s.employee_code || '', tanggal: hariTanpaCatatan(s, hariIni),
+  })).filter((g) => g.tanggal.length);
 }
 
 export default function HariTanpaCatatanPanel({ payslips, token, bisaUbah, onSelesai, testId = 'hari-tanpa-catatan' }) {

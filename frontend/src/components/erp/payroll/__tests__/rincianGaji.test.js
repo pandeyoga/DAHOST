@@ -67,3 +67,10 @@ test('klik hari menampilkan potongan dan keputusan HR', () => {
   const lembur = selLinimasa(SLIP).sel.find(s => s.tanggal === '2026-11-03');
   expect(Object.fromEntries(rincianHari(lembur).map(r => [r.label, r.nilai]))['Jam masuk – pulang']).toBe('07:58 – 18:02');
 });
+
+test('alasan keputusan HR tampil di rincian hari', () => {
+  const h = { tanggal: '2026-11-12', status: 'izin', keputusan_hr: 'dibayar', alasan_keputusan: 'Disuruh atasan', potong: [], ada: true, label: 'Izin' };
+  const d = Object.fromEntries(rincianHari(h).map(r => [r.label, r.nilai]));
+  expect(d['Keputusan HR']).toBe('Dibayar');
+  expect(d['Alasan keputusan HR']).toBe('Disuruh atasan');
+});

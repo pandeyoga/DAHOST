@@ -217,6 +217,34 @@ def _normalisasi_komponen(raw: list, lama: list, *, hari_ini: date, hari_cutoff:
     return sorted(out.values(), key=lambda k: (str(k["allowance_id"]), str(k["berlaku_mulai"])))
 
 
+async def _jaga_komponen_final(db, existing: dict, raw: list) -> None:
+    """Tinjauan 30 Nov: nominal yang berlaku sejak tanggal yang SUDAH dibayar di gaji final tidak boleh diubah atau
+    dihapus (riwayat gaji final tetap bisa dijelaskan); perubahan = nominal baru dengan tanggal berlaku."""
+    lama = [k for k in (existing.get("komponen") or []) if isinstance(k, dict) and k.get("allowance_id")]
+    if not lama:
+        return
+    slips = await db.rahaza_payslips.find({"employee_id": existing.get("employee_id")},
+                                          {"_id": 0, "run_id": 1, "period_to": 1}).to_list(400)
+    ids = list({s.get("run_id") for s in slips if s.get("run_id")})
+    final = {r["id"] for r in await db.rahaza_payroll_runs.find(
+        {"id": {"$in": ids}, "status": "finalized"}, {"_id": 0, "id": 1}).to_list(len(ids) or 1)} if ids else set()
+    batas = max((str(s.get("period_to") or "")[:10] for s in slips if s.get("run_id") in final), default="")
+    if not batas:
+        return
+    baru = {(k.get("allowance_id"), str(k.get("berlaku_mulai") or "")[:10], float(k.get("amount") or 0))
+            for k in raw or [] if isinstance(k, dict)}
+    nama = {a["allowance_id"]: a.get("name") async for a in db.da_payroll_allowances.find(
+        {"allowance_id": {"$in": [k["allowance_id"] for k in lama]}}, {"_id": 0, "allowance_id": 1, "name": 1})}
+    for k in lama:
+        mulai = str(k.get("berlaku_mulai") or "")[:10]
+        if mulai and mulai > batas:
+            continue
+        if (k["allowance_id"], mulai, float(k.get("amount") or 0)) not in baru:
+            raise HTTPException(400, (
+                f"Nominal {nama.get(k['allowance_id']) or 'komponen'} yang berlaku sejak {mulai or 'awal'} sudah dipakai di "
+                "gaji final, jadi tidak bisa diubah atau dihapus. Tambahkan nominal baru dengan tanggal berlaku."))
+
+
 async def _isian_komponen(db, body: dict, existing: Optional[dict]) -> dict:
     """Isian baru profil (komponen per staf, kelompok aturan) — HANYA bila dikirim; layar lama tidak menghapusnya."""
     from utils.waktu import today_wib
@@ -230,6 +258,8 @@ async def _isian_komponen(db, body: dict, existing: Optional[dict]) -> dict:
             hilang = ids - ada
             if hilang:
                 raise HTTPException(400, "Komponen gaji yang dipilih tidak ditemukan. Muat ulang halaman.")
+        if body.get("komponen_ganti_semua") and existing:
+            await _jaga_komponen_final(db, existing, raw)
         lama = [] if body.get("komponen_ganti_semua") else (existing or {}).get("komponen") or []
         from core.workdays import hari_cutoff
         out["komponen"] = _normalisasi_komponen(raw, lama, hari_ini=today_wib(), hari_cutoff=await hari_cutoff(db))

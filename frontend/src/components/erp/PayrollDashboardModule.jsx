@@ -22,7 +22,8 @@ import { EmptyState, Notice, StatTile, StatusBadge } from './moduleAtoms';
 
 const API = process.env.REACT_APP_BACKEND_URL || '';
 
-const STATUS_LABEL = { draft: 'Draf', finalized: 'Final', cancelled: 'Dibatalkan' };
+// 30 Nov 2026: alur gaji Draf → Diajukan → Dicek Accounting → Final (label = backend LABEL_STATUS_RUN)
+const STATUS_LABEL = { draft: 'Draf', submitted: 'Diajukan', checked: 'Dicek Accounting', finalized: 'Final', cancelled: 'Dibatalkan' };
 
 function payLabel(r) {
   if (r.status !== 'finalized') return '—';
@@ -104,8 +105,9 @@ export default function PayrollDashboardModule({ token, headers }) {
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <StatTile label="Dibayar tahun ini" value={formatRupiah(d.total_disbursed_ytd || 0)} accent="success" testId="pd-paid-ytd"
             sub="Gaji bersih run final yang sudah dibayar." />
-          <StatTile label="Run draf tahun ini" value={String(runSummary.draft?.count ?? 0)} testId="pd-draft"
-            sub={`${formatRupiah(runSummary.draft?.total_net_rp || 0)} gaji bersih, belum final.`} />
+          <StatTile label="Belum final tahun ini" testId="pd-draft"
+            value={String(['draft', 'submitted', 'checked'].reduce((n, k) => n + (runSummary[k]?.count || 0), 0))}
+            sub={`${formatRupiah(['draft', 'submitted', 'checked'].reduce((n, k) => n + (runSummary[k]?.total_net_rp || 0), 0))} gaji bersih (draf, diajukan, dicek).`} />
           <StatTile label="Final belum dibayar" value={formatRupiah(d.total_unpaid_finalized || 0)} accent="warning" testId="pd-unpaid"
             sub="Gaji bersih run final, belum dibayar." />
           <StatTile label="Cakupan profil gaji" value={`${String(coverage.coverage_pct ?? 0).replace('.', ',')}%`} testId="pd-coverage"

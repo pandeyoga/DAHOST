@@ -22,6 +22,7 @@ import DatePicker, { formatTanggalID } from '@/components/ui/date-picker';
 import PaginationLite, { useClientPagination } from '@/components/ui/pagination-lite';
 import { MoneyInput } from '@/components/ui/money-input';
 import { formatRupiah } from '@/lib/format';
+import { todayWIB } from '../../lib/waktu';
 import PageLayout from './layout/PageLayout';
 import { EmptyState, Notice } from './moduleAtoms';
 import ImportExportToolbar from './ImportExportToolbar';
@@ -239,7 +240,12 @@ function ProfileEditor({ open, profile, employees, processes, komponen = [], kel
   galat, onClose, onSave }) {
   const [state, setState] = useState(profile || {});
   const [cek, setCek] = useState('');
-  useEffect(() => { setState(profile || {}); setCek(''); }, [profile]);
+  // Tinjauan 30 Nov: nominal komponen yang SUDAH tersimpan tampil baca saja (riwayat gaji final tetap utuh);
+  // perubahan = baris baru bertanggal berlaku. `_lama` hanya penanda layar, tidak dikirim.
+  useEffect(() => {
+    setState(profile ? { ...profile, komponen: (profile.komponen || []).map(k => ({ ...k, _lama: true })) } : {});
+    setCek('');
+  }, [profile]);
   const update = (k, v) => setState(s => ({ ...s, [k]: v }));
 
   const addProcRate = () => {
@@ -267,7 +273,10 @@ function ProfileEditor({ open, profile, employees, processes, komponen = [], kel
       rule_group_id: state.rule_group_id || 'umum',
     });
   };
-  const addKomponen = () => setState(s => ({ ...s, komponen: [...(s.komponen || []), { allowance_id: '', amount: 0, berlaku_mulai: '' }] }));
+  const addKomponen = (dasar = {}) => setState(s => ({ ...s, komponen: [...(s.komponen || []),
+    { allowance_id: dasar.allowance_id || '', amount: Number(dasar.amount) || 0, berlaku_mulai: '' }] }));
+  const hariIni = todayWIB();
+  const namaKomponen = (id) => (komponen.find(a => a.allowance_id === id) || {}).name || 'Komponen';
   const setKomponen = (i, k, v) => setState(s => ({ ...s, komponen: s.komponen.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)) }));
   const removeKomponen = (i) => setState(s => ({ ...s, komponen: s.komponen.filter((_, idx) => idx !== i) }));
   const emp = employees.find(e => e.id === state.employee_id);
@@ -320,9 +329,21 @@ function ProfileEditor({ open, profile, employees, processes, komponen = [], kel
       </Isian>
 
       <Isian label="Komponen gaji staf ini"
-        petunjuk="Nominal khusus untuk staf ini (mis. transport, makan). Tanpa tanggal berlaku = mulai periode gaji berikutnya (tanggal 26).">
+        petunjuk="Nominal khusus untuk staf ini (mis. transport, makan). Nominal tersimpan tidak diedit — tekan Ubah nominal untuk nominal baru; tanpa tanggal berlaku = mulai periode gaji berikutnya (tanggal 26).">
         <div className="space-y-2" data-testid="pp-komponen">
-          {(state.komponen || []).map((k, i) => (
+          {(state.komponen || []).map((k, i) => (k._lama ? (
+            <div key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid={`pp-komponen-lama-${i}`}>
+              <span className="min-w-0 flex-1 font-medium">{namaKomponen(k.allowance_id)}</span>
+              <span className="tabular-nums">{formatRupiah(k.amount || 0)}</span>
+              <span className="text-muted-foreground">{k.berlaku_mulai ? `mulai ${formatTanggalID(k.berlaku_mulai) || k.berlaku_mulai}` : 'sejak awal'}</span>
+              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => addKomponen(k)}
+                data-testid={`pp-komponen-ubah-${i}`}>Ubah nominal</Button>
+              {k.berlaku_mulai && k.berlaku_mulai > hariIni && (
+                <Button type="button" variant="ghost" size="icon" onClick={() => removeKomponen(i)} title="Hapus (belum berlaku)"
+                  aria-label={`Hapus komponen ${i + 1}`}><Trash2 /></Button>
+              )}
+            </div>
+          ) : (
             <div key={i} className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
               <SmartNativeSelect value={k.allowance_id} onChange={e => setKomponen(i, 'allowance_id', e.target.value)}
                 aria-label={`Komponen ${i + 1}`}>
@@ -336,8 +357,8 @@ function ProfileEditor({ open, profile, employees, processes, komponen = [], kel
               <Button type="button" variant="ghost" size="icon" onClick={() => removeKomponen(i)} title="Hapus komponen"
                 aria-label={`Hapus komponen ${i + 1}`}><Trash2 /></Button>
             </div>
-          ))}
-          <Button type="button" variant="outline" size="sm" onClick={addKomponen} data-testid="pp-komponen-tambah"><Plus />Tambah komponen</Button>
+          )))}
+          <Button type="button" variant="outline" size="sm" onClick={() => addKomponen()} data-testid="pp-komponen-tambah"><Plus />Tambah komponen</Button>
           {dariDaftar.length > 0 && (
             <p className="text-xs text-muted-foreground" data-testid="pp-komponen-daftar">
               Juga berlaku dari daftar Tunjangan: {dariDaftar.map(a => `${a.name} ${a.calc_type === 'percentage_gross'

@@ -407,11 +407,19 @@ async def approve_leave_request(db, leave_id: str, user: dict, *, pay_decision: 
             txt = "; ".join(f"tahun {y}: sisa {rem:g} hari, diminta {need:g} hari" for y, rem, need in short)
             raise HTTPException(400, f"Sisa cuti tidak cukup ({txt}). Pilih 'tidak dibayar' bila tetap disetujui.")
 
+    # Tinjauan 30 Nov (spek 6.2; sesudah pemeriksaan kuota/saldo supaya penolakan itu tampil dulu): HR memilih berbeda dari usulan aturan → alasan wajib, tampil di linimasa gaji.
+    beda_usulan = decision != suggestion["decision"]
+    if beda_usulan and not (notes or "").strip():
+        saran = "dibayar" if suggestion["decision"] == "paid" else "tidak dibayar"
+        raise HTTPException(400, f"Keputusan pembayaran berbeda dari usulan sistem ({saran}: {suggestion['reason']}) — "
+                                 "tulis alasannya di catatan supaya tercatat di rincian gaji.")
+
     res = await db.rahaza_leave_requests.update_one(
         {"id": leave_id, "status": {"$in": list(PENDING_STATUSES)}},
         {"$set": {f"approval_step_{current}": step, "status": "approved", "leave_kind": kind,
                   "request_type": kind, "pay_decision": decision,
                   "pay_decision_suggested": suggestion["decision"],
+                  "pay_decision_reason": (notes or "").strip()[:300] if beda_usulan else None,
                   "pay_decision_by": user.get("id"), "pay_decision_by_name": user.get("name", ""),
                   "leave_days": info["days"], "duration_working_days": duration, "duration_days": duration,
                   "balance_deducted_days": duration if deduct else 0,

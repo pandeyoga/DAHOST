@@ -206,7 +206,10 @@ def transfer_row(slip: dict, emp: dict | None = None) -> dict:
             "department": slip.get("department") or e.get("department") or "",
             "bank_name": e.get("bank_name") or "",
             "bank_account_number": e.get("bank_account_number") or e.get("bank_account") or "",
-            "net_pay": float(slip.get("net_pay") or 0)}
+            "net_pay": float(slip.get("net_pay") or 0),
+            # Tinjauan 30 Nov (spek 6.4/Q8): Accounting mencocokkan kasbon per staf
+            "kasbon": round(sum(float(d.get("amount") or 0) for d in (slip.get("deductions") or [])
+                                if (d.get("type") or "").lower() == "kasbon"))}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -451,6 +454,32 @@ def potong_telat_harian(rows: list, profile: dict, aturan: dict, n_period: int, 
     return out
 
 
+def potong_waktu_harian(events: list, period_wd: list, profile: dict, aturan: dict, n_period: int,
+                        harian_tetap: float, *, scheme: str) -> tuple[list, dict, dict]:
+    """(baris terlambat yang dihitung, {tanggal: potongan telat}, {tanggal: potongan pulang cepat}) — SATU rumus untuk
+    slip dan koreksi sesudah final (tinjauan 30 Nov: koreksi jam masuk dulu tidak mengembalikan potongan telat)."""
+    from routes import rahaza_payroll_rules as rules
+    from utils.attendance_policy import attendance_counts
+    att_rows = [r for r in events if attendance_counts(r)]
+    wd_iso = {d.isoformat() for d in period_wd}
+    off_days = {str(r.get("date") or "")[:10] for r in att_rows} - wd_iso
+    late_rows = [r for r in att_rows if rules.timing_counts(r, off_days=off_days)]
+    telat = potong_telat_harian(late_rows, profile, aturan, n_period, harian_tetap, scheme=scheme)
+    pulang = (potong_telat_harian(late_rows, profile, aturan, n_period, harian_tetap, scheme=scheme,
+                                  field="early_leave_minutes") if aturan.get("pulang_cepat") == "seperti_telat" else {})
+    return late_rows, telat, pulang
+
+
+def potong_per_tanggal(rencana: dict, telat: dict, pulang: dict) -> dict:
+    """{tanggal: total potongan Rp hari itu} (tidak masuk + terlambat + pulang cepat) — isi `rp` jejak koreksi."""
+    out: dict = {}
+    for src in ({iso: p["potong_rp"] for iso, p in rencana.items()}, telat, pulang):
+        for iso, rp in src.items():
+            if rp:
+                out[iso] = out.get(iso, 0) + int(rp)
+    return out
+
+
 def _jam_wib(v) -> str | None:
     """Jam masuk/pulang untuk linimasa: 'HH:MM' WIB dari datetime/ISO (UTC) atau teks jam apa adanya."""
     if not v:
@@ -467,7 +496,7 @@ def _jam_wib(v) -> str | None:
 
 
 def rincian_harian(pf: date, pt: date, *, events: list, classified: dict, period_wd: list, rencana: dict,
-                   telat: dict, pulang: dict, late_rows: list, ot_days: list) -> list:
+                   telat: dict, pulang: dict, late_rows: list, ot_days: list, alasan_cuti: dict | None = None) -> list:
     """Linimasa slip: satu baris per tanggal kalender periode (hanya untuk HR — keputusan owner 30 Nov 2026).
 
     status: hadir · telat · alpa · izin · sakit · cuti · tanpa_catatan · libur · tidak_bekerja.
@@ -513,6 +542,7 @@ def rincian_harian(pf: date, pt: date, *, events: list, classified: dict, period
             "bonus_hangus": bool(p and p["efek"]["bonus_hangus"]),
             "pengajuan_id": (r or {}).get("leave_request_id"),
             "keputusan_hr": (("dibayar" if r["kind"] == "cuti_dibayar" else "tidak dibayar") if cuti else None),
+            "alasan_keputusan": (alasan_cuti or {}).get((r or {}).get("leave_request_id")) if cuti else None,
         })
         d += timedelta(days=1)
     return out
@@ -779,7 +809,7 @@ async def _attendance_corrections(db, profile: dict, emp: dict, pf: date, run_id
         # tidak mengubah absensi (paket absen menyimpannya di `rahaza_attendance_corrections` dengan
         # payroll_adjustment.status='pending'). Terapkan isian koreksinya di atas absensi saat menghitung
         # selisih, lalu tandai 'applied' ketika run ini final (lihat `apply_correction_trail`).
-        corr_ids = await _overlay_pending_corrections(db, emp_id, spf, spt, ctx, rules, attendance_counts)
+        corr_ids = await _overlay_pending_corrections(db, emp_id, spf, spt, ctx, rules, attendance_counts, emp=emp)
         # Q9 (9 Nov 2026): slip final yang dihitung SEBELUM aturan lembur jam nyata dibandingkan dengan aturan
         # lamanya — perubahan aturan bukan koreksi absen dan tidak boleh memunculkan selisih palsu.
         ot_days = await _overtime_for_context(db, emp, ctx, cal, ot_cfg,
@@ -793,9 +823,12 @@ async def _attendance_corrections(db, profile: dict, emp: dict, pf: date, run_id
         potong_baru = None
         if pakai_rp and s.get("pay_scheme") == "monthly":
             aturan_s = await aturan_slip(db, s)
-            rencana_s = rencana_kehadiran(ctx["classified"], profile, aturan_s, n_period,
-                                          float(s.get("dasar_harian_komponen") or 0), scheme="monthly", until=spt)
-            potong_baru = {iso: p["potong_rp"] for iso, p in rencana_s.items()}
+            tetap_s = float(s.get("dasar_harian_komponen") or 0)
+            rencana_s = rencana_kehadiran(ctx["classified"], profile, aturan_s, n_period, tetap_s,
+                                          scheme="monthly", until=spt)
+            _, telat_s, pulang_s = potong_waktu_harian(ctx["events"], ctx["period_wd"], profile, aturan_s, n_period,
+                                                       tetap_s, scheme="monthly")
+            potong_baru = potong_per_tanggal(rencana_s, telat_s, pulang_s)
         new_snap = rules.snapshot_of(ctx["classified"], ot_days, potong=potong_baru)
         old_snap = (s["attendance_snapshot_current"] if s.get("attendance_snapshot_current") is not None
                     else s.get("attendance_snapshot")) or {}
@@ -831,7 +864,8 @@ async def _attendance_corrections(db, profile: dict, emp: dict, pf: date, run_id
     return earn, ded, trail
 
 
-async def _overlay_pending_corrections(db, emp_id: str, spf: date, spt: date, ctx: dict, rules, counts) -> list:
+async def _overlay_pending_corrections(db, emp_id: str, spf: date, spt: date, ctx: dict, rules, counts,
+                                       emp: dict | None = None) -> list:
     """Isian koreksi absen untuk tanggal terkunci ditimpakan ke absensi periode slip asal.
 
     SEMUA koreksi disetujui (pending maupun sudah dibayar) ikut ditimpakan — itulah absensi yang benar;
@@ -854,6 +888,11 @@ async def _overlay_pending_corrections(db, emp_id: str, spf: date, spt: date, ct
         # aturan paket absen: jam masuk pada hari alpa/kosong menjadikan statusnya hadir
         if "status" not in patch and patch.get("clock_in") and (ev.get("status") or "") in ("", "alpa", "alfa"):
             ev["status"] = "hadir"
+        # Tinjauan 30 Nov: jam/status dikoreksi → menit terlambat & pulang cepat dihitung ulang (shift hari itu),
+        # supaya koreksi jam masuk mengembalikan potongan telat yang sudah dibayar di run final.
+        if {"clock_in", "clock_out", "status"} & set(patch):
+            from core import attendance_rules as ar
+            ev.update(await ar.timing_fields(db, emp or {"id": emp_id}, ev))
         by_day[day] = ev
     ctx["events"] = list(by_day.values())
     ctx["classified"] = rules.classify_days(ctx["employed_wd"], ctx["events"], ctx["leaves"], ctx["leave_types"],
@@ -933,7 +972,7 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
     # penuh, tugas luar, dan lembur hari Minggu/libur tanpa jadwal terbit diabaikan — termasuk menit lama tersimpan).
     _wd_iso = {d.isoformat() for d in period_wd}
     _off_days = {str(r.get("date") or "")[:10] for r in att_rows} - _wd_iso
-    late_rows = [r for r in att_rows if rules.timing_counts(r, off_days=_off_days)]
+    late_rows = [r for r in att_rows if rules.timing_counts(r, off_days=_off_days)]   # = potong_waktu_harian
     total_late_minutes = sum(int(r.get("late_minutes") or 0) for r in late_rows)
     days_late = sum(1 for r in late_rows if int(r.get("late_minutes") or 0) > 0)
     # Q3: pulang cepat DICATAT (informasi slip & rekap) — tidak memotong gaji/bonus.
@@ -1124,7 +1163,11 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
     # Bonus kehadiran (30 Nov 2026): komponen bertanda `bonus_kehadiran`; bila belum ada yang ditandai, cara lama
     # (daftar di pengaturan bonus lama / nama memuat "kehadiran"). Alasan hangus dari aturan kehadiran.
     bonus_cfg = await get_attendance_bonus_settings(db)
-    ada_bendera_bonus = any(a.get("bonus_kehadiran") for a in applicable_allowances)
+    # Tinjauan 30 Nov: begitu SATU komponen aktif ditandai, cara lama (tebak dari nama "kehadiran") tidak dipakai
+    # untuk staf mana pun — dulu staf yang komponennya tidak ditandai tetap kena tebakan nama.
+    ada_bendera_bonus = any(a.get("bonus_kehadiran") for a in applicable_allowances) or bool(
+        await db.da_payroll_allowances.find_one({"bonus_kehadiran": True, "is_active": {"$ne": False}},
+                                                {"_id": 0, "allowance_id": 1}))
 
     def _komponen_bonus(al: dict) -> bool:
         return bool(al.get("bonus_kehadiran")) if ada_bendera_bonus else rules.is_attendance_bonus(al, bonus_cfg)
@@ -1418,7 +1461,7 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
         "attendance_snapshot": rules.snapshot_of(classified if scheme == "monthly"
                                                  else {k: {**v, "weight": 0.0} for k, v in classified.items()},
                                                  ot_days,
-                                                 potong={iso: p["potong_rp"] for iso, p in rencana.items()}),
+                                                 potong=potong_per_tanggal(rencana, telat_harian, pulang_harian)),
         # 30 Nov 2026 — aturan kehadiran & linimasa
         "aturan": {"group_id": kelompok, "versi_id": versi_id},
         "gaji_harian": round(ak.gaji_harian(base_rate + harian_tetap, n_period)) if scheme == "monthly" else 0,
@@ -1428,6 +1471,7 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
         "tanpa_catatan": tanpa_catatan,
         "harian": rincian_harian(pf, pt, events=ctx["events"], classified=classified, period_wd=period_wd,
                                  rencana=rencana, telat=telat_harian, pulang=pulang_harian, late_rows=late_rows,
+                                 alasan_cuti={lv.get("id"): lv.get("pay_decision_reason") for lv in ctx["leaves"]},
                                  ot_days=ot_days),
         "corrections": corr_trail,
         "tax": tax_info,

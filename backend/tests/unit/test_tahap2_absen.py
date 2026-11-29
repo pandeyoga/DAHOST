@@ -232,7 +232,7 @@ class TestSatuFungsiPersetujuan:
         assert db.rahaza_attendance_events.docs == [] and db.rahaza_leave_balances.docs == []
         items = run(inbox._fetch_leaves(db, "leave", 10))
         assert [i["id"] for i in items] == ["lv1"] and items[0]["meta"]["approval_level"] == "2/2"
-        out = run(inbox.approve_request("leave", "lv1", inbox.ActionPayload(pay_decision="unpaid"), user=dict(HR)))
+        out = run(inbox.approve_request("leave", "lv1", inbox.ActionPayload(pay_decision="unpaid", note="Saldo cuti habis"), user=dict(HR)))
         assert out["new_status"] == "approved"
         lv = db.rahaza_leave_requests.docs[0]
         assert lv["pay_decision"] == "unpaid" and lv["approval_step_1"]["approver_id"] == "u-mgr"

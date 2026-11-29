@@ -24,7 +24,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import RincianGajiStaf from './payroll/RincianGajiStaf';
 import LinimasaGaji from './payroll/LinimasaGaji';
-import HariTanpaCatatanPanel from './payroll/HariTanpaCatatanPanel';
+import HariTanpaCatatanPanel, { hariTanpaCatatan } from './payroll/HariTanpaCatatanPanel';
+import { punyaCentang } from '../../lib/rbac';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -62,6 +63,22 @@ const RUN_STATUS = { draft: 'Draf', submitted: 'Diajukan', checked: 'Dicek Accou
 const ALUR = [['draft', 'Draf'], ['submitted', 'Diajukan HR'], ['checked', 'Dicek Accounting'],
   ['finalized', 'Disetujui pemilik'], ['paid', 'Dibayar']];
 const BELUM_FINAL = ['draft', 'submitted', 'checked'];
+// Tinjauan 30 Nov: tombol langkah hanya untuk pemegang centangnya (server tetap memeriksa); lainnya melihat siapa
+// yang ditunggu. Kunci = backend data/module_catalog.ENDPOINT_RULES.
+const CENTANG_LANGKAH = {
+  draft: ['mod.hr_payroll.edit', 'Menunggu diajukan HR'],
+  submitted: ['mod.hr_payroll_check.approve', 'Menunggu dicek Accounting'],
+  checked: ['mod.hr_payroll_final.approve', 'Menunggu persetujuan pemilik'],
+  bayar: ['mod.fin_pencairan.approve', 'Menunggu dibayar Keuangan'],
+};
+const bolehLangkah = (k) => punyaCentang(undefined, CENTANG_LANGKAH[k][0]);
+const menunggu = (k) => <span className="text-xs text-muted-foreground md:whitespace-nowrap">{CENTANG_LANGKAH[k][1]}</span>;
+// Label potongan per jenis untuk ringkasan Accounting (kunci = type baris potongan slip)
+const LABEL_POTONGAN = {
+  late: 'Terlambat', early_leave: 'Pulang cepat', absence: 'Tidak masuk', absence_correction: 'Koreksi absen',
+  bpjs_kesehatan: 'BPJS Kesehatan', bpjs_jht: 'BPJS JHT', bpjs_jp: 'BPJS JP', pph21: 'PPh 21', kasbon: 'Kasbon',
+  manual_adjustment: 'Potongan penyesuaian',
+};
 const runStatusLabel = (s) => RUN_STATUS[s] || s || '—';
 const periodeLabel = (r) => `${formatTanggalID(r.period_from) || r.period_from || '—'} – ${formatTanggalID(r.period_to) || r.period_to || '—'}`;
 // Rentang ringkas untuk daftar ("26 Okt – 25 Nov 2026"); tabel bawaan selebar isinya, jadi teks dibuat pendek.
@@ -436,6 +453,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
   /** Aksi baris (aturan tampil sama dengan versi lama; kini berlabel dan dikelompokkan). */
   const aksiUtama = (r) => {
     // 30 Nov 2026: satu tombol utama per langkah alur; centang langkahnya diperiksa server (pesan jelas bila tidak).
+    if (CENTANG_LANGKAH[r.status] && !bolehLangkah(r.status)) return menunggu(r.status);
     if (r.status === 'draft') {
       return (
         <Button size="sm" onClick={() => submitRun(r)} data-testid={`pr-submit-${r.run_number}`}>
@@ -457,6 +475,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
         </Button>
       );
     }
+    if (r.status === 'finalized' && r.gl_je_number && r.payment_status !== 'paid' && !bolehLangkah('bayar')) return menunggu('bayar');
     if (r.status === 'finalized' && r.gl_je_number && r.payment_status !== 'paid') {
       return (
         <Button size="sm" variant="outline" onClick={() => { setPayDialog(r); setPayForm(f => ({ ...f, payment_date: todayWIB() })); }}
@@ -572,7 +591,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
 
   return (
     <PageLayout testId="rahaza-payroll-run-page" title="Proses gaji"
-      subtitle="Buat run gaji per periode, hitung ulang, finalisasi, lalu catat pembayarannya."
+      subtitle="Buat proses gaji periode 26–25, ajukan ke Accounting, setujui final, lalu catat pembayarannya."
       actions={<>
         {/* Salin Bulan Lalu — 1-click period pre-fill */}
         <Button variant="outline" onClick={salinBulanLalu} data-testid="pr-copy-last-month"
@@ -912,7 +931,9 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
   const panelRef = useRef(null);
   useEffect(() => { panelRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }); }, [run.id]);
   const jumlahDicek = payslips.filter(s => s.dicek).length;
-  const kembali = (run.alur || []).filter(a => a.langkah === 'dikembalikan').slice(-1)[0];
+  const terakhir = (run.alur || []).slice(-1)[0];
+  const kembali = terakhir && terakhir.langkah === 'dikembalikan' ? terakhir : null;   // diajukan ulang → hilang
+  const ringkasan = data.ringkasan || null;
   // Hari tanpa catatan sudah tampil di panelnya sendiri + tanda per staf → tidak diulang di daftar peringatan.
   const peringatan = (run.warnings || []).filter(w => w.type !== 'attendance_missing');
   const [semuaPeringatan, setSemuaPeringatan] = useState(false);
@@ -987,8 +1008,8 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
       <div className="min-w-0">
         <p className="font-medium">{s.employee_name}</p>
         <p className="text-xs text-muted-foreground">{s.employee_code}</p>
-        {(s.tanpa_catatan || []).length > 0 && (
-          <p className="text-xs text-[hsl(var(--warning-text))]">{s.tanpa_catatan.length} hari tanpa catatan</p>
+        {hariTanpaCatatan(s).length > 0 && (
+          <p className="text-xs text-[hsl(var(--warning-text))]">{hariTanpaCatatan(s).length} hari tanpa catatan</p>
         )}
       </div>) },
     { kunci: 'kehadiran', label: 'Kehadiran', isi: (s) => (
@@ -1102,8 +1123,25 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
         {rincianTersembunyi && (
           <div className="space-y-2">
             <Notice tone="info" icon={ShieldAlert} title="Rincian slip khusus penggajian" testId="pr-transfer-notice">
-              Peran Anda melihat total dan nilai transfer per karyawan. Rincian komponen gaji dan linimasa hanya untuk owner, admin, dan HR penggajian.
+              Peran Anda melihat total per komponen, kasbon, dan nilai transfer per karyawan. Rincian gaji per orang dan linimasa hanya untuk owner, admin, dan HR penggajian.
             </Notice>
+            {ringkasan && (
+              <dl className="grid gap-x-6 sm:grid-cols-2" data-testid="pr-ringkasan-komponen">
+                <div className="divide-y divide-[var(--glass-border)]">
+                  <BarisDetail label="Upah"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan?.upah)}</span></BarisDetail>
+                  <BarisDetail label="Tunjangan"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan?.tunjangan)}</span></BarisDetail>
+                  <BarisDetail label="Lembur"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan?.lembur)}</span></BarisDetail>
+                  {Number(ringkasan.pendapatan?.penyesuaian || 0) !== 0 && (
+                    <BarisDetail label="Penyesuaian pendapatan"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan.penyesuaian)}</span></BarisDetail>)}
+                  <BarisDetail label="Bruto"><span className="font-semibold tabular-nums">{fmtIDR(ringkasan.bruto)}</span></BarisDetail>
+                </div>
+                <div className="divide-y divide-[var(--glass-border)]">
+                  {Object.entries(ringkasan.potongan?.by_type || {}).filter(([, v]) => Number(v)).map(([k, v]) => (
+                    <BarisDetail key={k} label={LABEL_POTONGAN[k] || 'Potongan lain'}><span className="tabular-nums">− {fmtIDR(v)}</span></BarisDetail>))}
+                  <BarisDetail label="Gaji bersih"><span className="font-semibold tabular-nums">{fmtIDR(ringkasan.bersih)}</span></BarisDetail>
+                </div>
+              </dl>
+            )}
             <div className="flex justify-end">
               <Button variant="outline" size="sm" onClick={() => onDownloadExcel(run.id, run.run_number)} data-testid="pr-download-excel">
                 <FileText />Excel transfer bank
@@ -1115,7 +1153,8 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
                   <div className="min-w-0"><p className="font-medium">{t.employee_name}</p><p className="text-xs text-muted-foreground">{t.employee_code}</p></div>) },
                 { kunci: 'bank', label: 'Bank', isi: (t) => t.bank_name || '—' },
                 { kunci: 'rekening', label: 'No. rekening', isi: (t) => <span className="tabular-nums">{t.bank_account_number || '—'}</span> },
-                { kunci: 'bersih', label: 'Gaji bersih', rata: 'kanan', isi: (t) => <span className="font-semibold tabular-nums">{fmtIDR(t.net_pay)}</span> },
+                { kunci: 'kasbon', label: 'Kasbon dipotong', rata: 'kanan', isi: (t) => <span className="tabular-nums">{Number(t.kasbon || 0) ? fmtIDR(t.kasbon) : '—'}</span> },
+                { kunci: 'bersih', label: 'Gaji bersih (transfer)', rata: 'kanan', isi: (t) => <span className="font-semibold tabular-nums">{fmtIDR(t.net_pay)}</span> },
               ]}
               kosong={<EmptyState title="Belum ada data transfer" description="Run ini tidak berisi slip gaji." />} />
           </div>
