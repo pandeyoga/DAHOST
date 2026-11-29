@@ -34,7 +34,7 @@ import { toast } from 'sonner';
 import PaginationLite, { useClientPagination } from '@/components/ui/pagination-lite';
 import { formatRupiah } from '@/lib/format';
 import CashAccountSelect, { usePaymentCashAccounts } from './SdmCashAccountSelect';
-import { todayWIB, lastMonthPeriodWIB } from '../../lib/waktu';
+import { labelPeriodeGaji, periodeGajiTerakhirWIB, todayWIB } from '../../lib/waktu';
 import { MoneyInput } from '@/components/ui/money-input';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 
@@ -50,6 +50,8 @@ const fmtIDR = formatRupiah;
 const RUN_STATUS = { draft: 'Draf', finalized: 'Final', cancelled: 'Dibatalkan' };
 const runStatusLabel = (s) => RUN_STATUS[s] || s || '—';
 const periodeLabel = (r) => `${formatTanggalID(r.period_from) || r.period_from || '—'} – ${formatTanggalID(r.period_to) || r.period_to || '—'}`;
+// 30 Nov 2026 (owner: cut-off absen 26–25): nama bulan gaji = bulan tanggal akhir periode.
+const labelGaji = (r) => labelPeriodeGaji(r.period_from, r.period_to);
 const bayarLabel = (r) => (r.status !== 'finalized' ? '—' : r.payment_status === 'paid' ? 'Dibayar' : 'Belum dibayar');
 
 const _PR_INIT = { runs: [], loading: true };
@@ -91,7 +93,7 @@ function GLStatusBadge({ run, onNavigate }) {
    (usePaymentCashAccounts) — daftar hard-code lama memuat "Bank Umum (1-1200)" = akun header
    (jurnal ditolak) dan tidak memuat 15 rekening lain (BRI, GoPay, dll.). */
 
-/* Periode bulan lalu {from, to} menurut tanggal WIB = `lastMonthPeriodWIB()` (lib/waktu).
+/* Periode gaji terakhir {from, to} menurut tanggal WIB = `periodeGajiTerakhirWIB()` (lib/waktu; 30 Nov 2026: 26–25).
    2026-11-02 (P5 butir 11): dulu tanggal lokal dibuat lalu diformat `toISOString()` (UTC) → di browser
    WIB tanggal mundur sehari: tombol pada 1 Nov menghasilkan 30 Sep → 31 Okt (32 hari) dan kasbon
    periode Okt tidak terpotong. Helper lokal dihapus; SSOT tanggal ada di lib/waktu. */
@@ -355,9 +357,15 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
     if (r.ok) setViewing(await r.json());
   };
 
-  /* Salin Bulan Lalu — pre-fill modal dengan periode bulan lalu */
+  /* Periode gaji terakhir (26–25) — pre-fill modal; tanggal cut-off dari Pengaturan gaji (bawaan 25). */
+  const [hariCutoff, setHariCutoff] = useState(25);
+  useEffect(() => {
+    fetch('/api/rahaza/payroll-settings/work-calendar', { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => (r.ok ? r.json() : null)).then(d => { if (d && d.hari_cutoff) setHariCutoff(Number(d.hari_cutoff)); })
+      .catch(() => {});
+  }, [token]);
   const salinBulanLalu = () => {
-    setCreateInitial(lastMonthPeriodWIB());
+    setCreateInitial(periodeGajiTerakhirWIB(new Date(), hariCutoff));
     setCreating(true);
   };
 
@@ -460,7 +468,9 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
 
   const kolom = [
     { kunci: 'run', label: 'Nomor run', hp: 'judul', isi: (r) => <span className="font-medium">{r.run_number}</span> },
-    { kunci: 'periode', label: 'Periode', hp: 'keterangan', isi: (r) => <span className="text-sm md:whitespace-nowrap">{periodeLabel(r)}</span> },
+    { kunci: 'periode', label: 'Periode', hp: 'keterangan', isi: (r) => (
+      <div className="min-w-0"><p className="text-sm font-medium md:whitespace-nowrap">{labelGaji(r) || periodeLabel(r)}</p>
+        <p className="text-xs text-muted-foreground md:whitespace-nowrap">{periodeLabel(r)}</p></div>) },
     { kunci: 'status', label: 'Status', isi: (r) => (
       <div className="flex flex-wrap items-center gap-1">
         <StatusBadge status={r.status} label={runStatusLabel(r.status)} />
@@ -483,7 +493,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
   ];
 
   const tutupBuat = () => { setCreating(false); setCreateInitial(null); setError(''); };
-  const lalu = lastMonthPeriodWIB();
+  const lalu = periodeGajiTerakhirWIB(new Date(), hariCutoff);
 
   return (
     <PageLayout testId="rahaza-payroll-run-page" title="Proses gaji"
@@ -491,10 +501,10 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
       actions={<>
         {/* Salin Bulan Lalu — 1-click period pre-fill */}
         <Button variant="outline" onClick={salinBulanLalu} data-testid="pr-copy-last-month"
-          title={`Buat run untuk periode bulan lalu (${formatTanggalID(lalu.from)} – ${formatTanggalID(lalu.to)})`}>
-          <Copy />Salin bulan lalu
+          title={`Buat proses ${labelPeriodeGaji(lalu.from, lalu.to)}`}>
+          <Copy />Periode gaji terakhir
         </Button>
-        <Button onClick={() => { setError(''); setCreateInitial(null); setCreating(true); }} data-testid="pr-create">
+        <Button onClick={() => { setError(''); setCreateInitial(periodeGajiTerakhirWIB(new Date(), hariCutoff)); setCreating(true); }} data-testid="pr-create">
           <Plus />Buat proses gaji
         </Button>
       </>}
@@ -532,7 +542,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
       ) : (
         <TabelData kolom={kolom} baris={paged} onKlikBaris={(r) => openRun(r.id)} testId="pr-table"
           kosong={<EmptyState title={runs.length ? 'Tidak ada run dengan status ini' : 'Belum ada proses gaji'}
-            description={runs.length ? 'Pilih status lain.' : 'Tekan “Buat proses gaji” atau “Salin bulan lalu” untuk memulai.'} />} />
+            description={runs.length ? 'Pilih status lain.' : 'Tekan “Buat proses gaji” untuk memulai; periodenya otomatis cut-off absen terakhir (26–25).'} />} />
       )}
 
       {creating && (
@@ -669,9 +679,10 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
 }
 
 function CreateRunModal({ onClose, onCreate, token, initial, galat }) {
-  const today = todayWIB(); // 2026-11-02: tanggal WIB (No.54(a)), bukan UTC
-  const defaultFrom = initial?.from || (today.slice(0, 7) + '-01');
-  const defaultTo = initial?.to || today;
+  // 30 Nov 2026: bawaan = periode gaji terakhir 26–25 (dulu tgl 1 s/d hari ini); tanggal WIB.
+  const bawaan = initial || periodeGajiTerakhirWIB();
+  const defaultFrom = bawaan.from;
+  const defaultTo = bawaan.to;
   const [from, setFrom] = useState(defaultFrom);
   const [to, setTo] = useState(defaultTo);
   const [notes, setNotes] = useState('');
@@ -702,8 +713,7 @@ function CreateRunModal({ onClose, onCreate, token, initial, galat }) {
     <FormPopup open onClose={onClose} ukuran="pendek" onSimpan={simpan} menyimpan={menyimpan} labelSimpan="Buat run"
       bisaSimpan={!!from && !!to} galat={galat} testId="pr-create-form"
       judul="Buat proses gaji baru"
-      keterangan={initial ? 'Periode bulan lalu sudah terisi. Run menghitung slip untuk semua karyawan dengan profil gaji aktif.'
-        : 'Run menghitung slip untuk semua karyawan dengan profil gaji aktif.'}>
+      keterangan={`${labelPeriodeGaji(from, to) || 'Periode gaji'} · menghitung slip semua karyawan dengan profil gaji aktif. Periode bawaan = cut-off absen terakhir.`}>
       <div className="grid gap-4 sm:grid-cols-2">
         <Isian label="Periode dari" wajib>
           <DatePicker value={from} onChange={gantiPeriode(setFrom)} max={to || undefined} bolehKosong={false} testId="pr-create-from" />

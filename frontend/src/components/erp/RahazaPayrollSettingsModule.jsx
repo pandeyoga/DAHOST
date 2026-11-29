@@ -218,6 +218,9 @@ export default function RahazaPayrollSettingsModule({ token }) {
           <BarisDetail label="Hari kerja per minggu">
             {(WORK_WEEK_OPTIONS.find(([v]) => v === Number(d.work_calendar?.work_days_per_week || 6)) || [0, `${d.work_calendar?.work_days_per_week} hari`])[1]}
           </BarisDetail>
+          <BarisDetail label="Cut-off absen">
+            tanggal {d.work_calendar?.hari_cutoff || 25} — periode gaji tanggal {Number(d.work_calendar?.hari_cutoff || 25) + 1} bulan lalu s/d {d.work_calendar?.hari_cutoff || 25} bulan ini
+          </BarisDetail>
         </Ringkasan>
 
         {sPph && (
@@ -283,12 +286,17 @@ export default function RahazaPayrollSettingsModule({ token }) {
       <FormPopup open={edit === 'cal'} onClose={tutup} ukuran="pendek" judul={SEKSI_JUDUL.cal} testId="ps-calendar-form"
         keterangan="Pembagi gaji harian = hari kerja aktif periode: hari kerja per minggu dikurangi hari libur di Kalender Libur."
         menyimpan={saving === 'cal'} galat={galat}
-        onSimpan={() => save('cal', 'payroll-settings/work-calendar', { work_days_per_week: Number(cal.work_days_per_week) })}>
+        onSimpan={() => save('cal', 'payroll-settings/work-calendar', { work_days_per_week: Number(cal.work_days_per_week),
+          hari_cutoff: Number(cal.hari_cutoff || 25) })}>
         <Isian label="Hari kerja per minggu">
           <SmartNativeSelect value={String(cal.work_days_per_week || 6)} data-testid="ps-cal-days" searchable={false}
             onChange={e => setCal(c => ({ ...c, work_days_per_week: Number(e.target.value) }))}>
             {WORK_WEEK_OPTIONS.map(([v, l]) => <option key={v} value={String(v)}>{l}</option>)}
           </SmartNativeSelect>
+        </Isian>
+        <Isian label="Tanggal cut-off absen" petunjuk="25 = gaji November memakai absen 26 Oktober s/d 25 November. Ini hanya cut-off absen, bukan tutup buku.">
+          <Input type="number" min="1" max="28" value={cal.hari_cutoff ?? 25} data-testid="ps-cal-cutoff"
+            onChange={e => setCal(c => ({ ...c, hari_cutoff: e.target.value === '' ? '' : Number(e.target.value) }))} />
         </Isian>
       </FormPopup>
 

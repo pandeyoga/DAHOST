@@ -481,13 +481,15 @@ class TestBulanLaluWIB:
     def test_last_month_period_tanpa_toisostring(self):
         # 2026-11-02 (tahap 4): helper tanggal WIB dipindah ke SSOT `lib/waktu.js`;
         # "Bulan lalu" payroll memakai lastMonthPeriodWIB (aritmetika kalender murni, tanpa toISOString).
+        # 30 Nov 2026 (owner: cut-off absen 26–25): "periode gaji terakhir" = periodeGajiTerakhirWIB (SSOT yang sama).
         s = _src("frontend", "src", "components", "erp", "RahazaPayrollRunModule.jsx")
-        assert "lastMonthPeriodWIB" in s and "from '../../lib/waktu'" in s
+        assert "periodeGajiTerakhirWIB" in s and "from '../../lib/waktu'" in s
         assert "function lastMonthPeriod(" not in s
         w = _src("frontend", "src", "lib", "waktu.js")
-        m = re.search(r"export function lastMonthPeriodWIB\(.*?\)\s*\{(.*?)\n\}", w, re.S)
-        assert m, "lastMonthPeriodWIB tidak ditemukan"
-        assert "toISOString" not in m.group(1)
+        for fn in ("lastMonthPeriodWIB", "periodeGajiTerakhirWIB", "periodeGajiDari"):
+            m = re.search(r"export function " + fn + r"\(.*?\)\s*\{(.*?)\n\}", w, re.S)
+            assert m, f"{fn} tidak ditemukan"
+            assert "toISOString" not in m.group(1)
         assert "WIB_TZ = 'Asia/Jakarta'" in w and "timeZone: WIB_TZ" in w
 
     def test_tanggal_bawaan_backend_wib(self):

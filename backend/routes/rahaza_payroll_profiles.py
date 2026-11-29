@@ -181,7 +181,7 @@ def _keep_unused_period(doc: dict, body: dict, existing: Optional[dict]) -> dict
     return doc
 
 
-def _normalisasi_komponen(raw: list, lama: list, *, hari_ini: date) -> list:
+def _normalisasi_komponen(raw: list, lama: list, *, hari_ini: date, hari_cutoff: int = 25) -> list:
     """Komponen gaji per staf (30 Nov 2026): riwayat `[{allowance_id, amount, berlaku_mulai}]`.
 
     Entri `raw` ditambahkan ke riwayat `lama`; entri dengan (komponen, tanggal berlaku) yang sama diganti.
@@ -207,7 +207,7 @@ def _normalisasi_komponen(raw: list, lama: list, *, hari_ini: date) -> list:
             except ValueError:
                 raise HTTPException(400, f"Komponen ke-{i}: tanggal berlaku tidak valid.")
         else:
-            mulai = awal_periode_berikut(hari_ini).isoformat()
+            mulai = awal_periode_berikut(hari_ini, hari_cutoff).isoformat()
         out[(aid, mulai)] = {"allowance_id": aid, "amount": amount, "berlaku_mulai": mulai}
     return sorted(out.values(), key=lambda k: (str(k["allowance_id"]), str(k["berlaku_mulai"])))
 
@@ -226,7 +226,8 @@ async def _isian_komponen(db, body: dict, existing: Optional[dict]) -> dict:
             if hilang:
                 raise HTTPException(400, "Komponen gaji yang dipilih tidak ditemukan. Muat ulang halaman.")
         lama = [] if body.get("komponen_ganti_semua") else (existing or {}).get("komponen") or []
-        out["komponen"] = _normalisasi_komponen(raw, lama, hari_ini=today_wib())
+        from core.workdays import hari_cutoff
+        out["komponen"] = _normalisasi_komponen(raw, lama, hari_ini=today_wib(), hari_cutoff=await hari_cutoff(db))
     if "rule_group_id" in body:
         gid = (body.get("rule_group_id") or "").strip() or None
         if gid and gid != "umum" and not await db.rahaza_payroll_rule_groups.find_one({"id": gid}, {"_id": 0, "id": 1}):

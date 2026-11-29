@@ -38,7 +38,7 @@ from fastapi import APIRouter, HTTPException, Request
 from auth import log_activity, serialize_doc
 from database import get_db
 from core.roles import FINANCE_ROLES
-from core.workdays import DEFAULT_WORK_DAYS_PER_WEEK, WORK_CALENDAR_KEY
+from core.workdays import DEFAULT_HARI_CUTOFF, DEFAULT_WORK_DAYS_PER_WEEK, WORK_CALENDAR_KEY
 from routes.rahaza_payroll_shared import PAYROLL_HR_ROLES, _require_hr
 from routes.rahaza_payroll_tax import (BPJS_JKK_RATES, default_bpjs_config, default_pph21_config,
                                        merge_bpjs_config, merge_pph21_config)
@@ -170,7 +170,10 @@ DEFAULT_ATT_BONUS = {
 DEFAULT_WORK_CALENDAR = {
     "key": WORK_CALENDAR_KEY,
     "work_days_per_week": DEFAULT_WORK_DAYS_PER_WEEK,
-    "note": "Hari kerja per minggu (6 = Senin–Sabtu). Hari libur dari Kalender Produksi.",
+    # 30 Nov 2026 (owner): cut-off absen tgl 26 s/d 25 — gaji November = absen 26 Okt–25 Nov.
+    "hari_cutoff": DEFAULT_HARI_CUTOFF,
+    "note": "Hari kerja per minggu (6 = Senin–Sabtu). Hari libur dari Kalender Produksi. Periode gaji = tanggal "
+            "setelah cut-off bulan lalu s/d tanggal cut-off bulan ini.",
 }
 
 
@@ -316,11 +319,21 @@ async def set_work_calendar(request: Request):
     user = await _require_hr(request)
     db = get_db()
     body = await request.json()
-    n = int(_num(body, "work_days_per_week", lo=1, hi=7, default=DEFAULT_WORK_DAYS_PER_WEEK))
-    doc = {"key": WORK_CALENDAR_KEY, "work_days_per_week": n, **_audit(user)}
+    lama = await get_work_calendar_settings(db)
+    n = int(_num(body, "work_days_per_week", lo=1, hi=7, default=lama.get("work_days_per_week") or DEFAULT_WORK_DAYS_PER_WEEK))
+    if "hari_cutoff" in body:
+        try:
+            cut = int(body.get("hari_cutoff"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Tanggal cut-off absen harus angka 1–28.")
+        if not 1 <= cut <= 28:
+            raise HTTPException(400, "Tanggal cut-off absen harus 1–28.")
+    else:
+        cut = int(lama.get("hari_cutoff") or DEFAULT_HARI_CUTOFF)
+    doc = {"key": WORK_CALENDAR_KEY, "work_days_per_week": n, "hari_cutoff": cut, **_audit(user)}
     await db.rahaza_payroll_settings.update_one({"key": WORK_CALENDAR_KEY}, {"$set": doc}, upsert=True)
     await log_activity(user["id"], user.get("name", ""), "update", "rahaza.payroll_settings",
-                       f"{WORK_CALENDAR_KEY} {n} hari/minggu")
+                       f"{WORK_CALENDAR_KEY} {n} hari/minggu, cut-off tgl {cut}")
     return serialize_doc({"ok": True, "settings": await get_work_calendar_settings(db)})
 
 
