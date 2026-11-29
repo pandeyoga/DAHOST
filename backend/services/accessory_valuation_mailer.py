@@ -69,12 +69,15 @@ def previous_month(ref: datetime | None = None) -> str:
 
 
 def month_bounds(month: str) -> tuple[datetime, datetime]:
-    """Batas UTC untuk 'YYYY-MM'. Melempar ValueError bila format salah."""
+    """Batas bulan kalender WIB 'YYYY-MM', dinyatakan dalam UTC (untuk query `created_at`).
+
+    30 Nov 2026: dulu tengah malam UTC — mutasi 00:00–06:59 WIB tgl 1 masuk rapor bulan LALU. Sekarang
+    mulai = 00:00 WIB tgl 1 (= 17:00 UTC hari sebelumnya). Melempar ValueError bila format salah."""
     y, mo = [int(x) for x in str(month).split("-")[:2]]
     if not 1 <= mo <= 12:
         raise ValueError("bulan di luar rentang 1-12")
-    start = datetime(y, mo, 1, tzinfo=timezone.utc)
-    end = datetime(y + (mo == 12), (mo % 12) + 1, 1, tzinfo=timezone.utc)
+    start = datetime(y, mo, 1, tzinfo=JAKARTA).astimezone(timezone.utc)
+    end = datetime(y + (mo == 12), (mo % 12) + 1, 1, tzinfo=JAKARTA).astimezone(timezone.utc)
     return start, end
 
 

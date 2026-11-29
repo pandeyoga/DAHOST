@@ -343,6 +343,7 @@ async def post_sewing_mirror(db, bill: dict, user: dict) -> dict:
     """Piutang CV Sukma atas CV Dewi Aditya untuk SATU tagihan CMT tim Sukma (idempoten per tagihan):
     dokumen ``rahaza_ar_invoices`` (CV Sukma, "Tagihan Jasa Jahit") + jurnal Dr 1-1305-DA / Cr 4-1500-DA."""
     from routes.rahaza_posting import _create_posted_je, _find_existing_je
+    from utils.waktu import wib_date_of
     bill_id = bill.get("id")
     amount = bill_net_amount(bill)
     if amount <= 0:
@@ -352,8 +353,9 @@ async def post_sewing_mirror(db, bill: dict, user: dict) -> dict:
     if miss:
         return {"ok": False, "error": miss}
     client = (accs["records"].get("smu_client") or {})
+    # cadangan stempel dibuat (UTC) → tanggal kalender WIB, bukan hari UTC
     d = _to_date(bill.get("invoice_date") or bill.get("period_to") or bill.get("payment_date")
-                 or str(bill.get("created_at") or "")[:10])
+                 or wib_date_of(bill.get("created_at")))
     ar = await find_sewing_ar(db, bill_id)
     if not ar:
         number = await _doc_number(db, "rahaza_ar_invoices", "TJ-SMU", d)
