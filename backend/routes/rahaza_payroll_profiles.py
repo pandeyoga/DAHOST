@@ -74,7 +74,8 @@ async def sync_profile_current_rate(db, profile: dict) -> dict:
 
 async def apply_salary_adjustment_to_profile(db, adj: dict, user: dict) -> dict:
     """Kenaikan gaji DISETUJUI → versi tarif baru di Profil Gaji aktif, berlaku mulai `effective_date`
-    (kosong = hari ini, WIB). Idempoten per `adjustment_id`. Return {profile_id, effective_from, warning}."""
+    (kosong = awal periode gaji berikutnya, mis. tanggal 26 — keputusan owner 30 Nov 2026; dulu hari ini).
+    Idempoten per `adjustment_id`. Return {profile_id, effective_from, warning}."""
     from routes.rahaza_payroll_shared import parse_ymd
     profile = await db.rahaza_payroll_profiles.find_one(
         {"employee_id": adj.get("employee_id"), "active": True}, {"_id": 0})
@@ -86,7 +87,11 @@ async def apply_salary_adjustment_to_profile(db, adj: dict, user: dict) -> dict:
     proposed = float(adj.get("proposed_base") or adj.get("new_value") or 0)
     if proposed <= 0:
         raise HTTPException(400, "Usulan gaji baru kosong — tidak bisa diterapkan ke Profil Gaji.")
-    eff = parse_ymd(adj.get("effective_date"), field="tanggal berlaku")
+    if str(adj.get("effective_date") or "").strip():
+        eff = parse_ymd(adj.get("effective_date"), field="tanggal berlaku")
+    else:
+        from core.workdays import awal_periode_berikut, hari_cutoff
+        eff = awal_periode_berikut(today_wib(), await hari_cutoff(db))
     from routes.rahaza_payroll_rules import version_on
     prev = version_on({**profile, "rate_versions": versions}, eff)
     new = {"effective_from": eff.isoformat(), "base_rate": proposed,

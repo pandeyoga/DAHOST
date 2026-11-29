@@ -312,9 +312,16 @@ async def _apply_run_kasbon(db, run: dict, payslips: list, user: dict):
     try:
         from routes.dewi_kasbon import apply_payroll_deductions_core
         from routes.rahaza_payroll_rules import payroll_month   # 2026-11-09 (M2)
+        from routes.rahaza_payroll_shared import tanggal_cair_kasbon
+        # 30 Nov 2026: jurnal potongan tidak boleh bertanggal sebelum kasbon dicairkan (run draf lama bisa memotong
+        # kasbon yang cair sesudah akhir periode) → max(akhir periode, tanggal cair terakhir).
+        ids = list({d["kasbon_id"] for d in kasbon_deds})
+        cair = [tanggal_cair_kasbon(k) for k in await db.dewi_kasbon_requests.find(
+            {"id": {"$in": ids}}, {"_id": 0, "disbursement_date": 1, "disbursed_at": 1}).to_list(len(ids))]
+        je_date = max([str(run.get("period_to") or "")[:10]] + [c for c in cair if c])
         res = await apply_payroll_deductions_core(
             db, payroll_month(run.get("period_from"), run.get("period_to")), kasbon_deds, user,
-            run_id=run_id, run_number=run.get("run_number") or "", je_date=run.get("period_to"))
+            run_id=run_id, run_number=run.get("run_number") or "", je_date=je_date)
         await db.rahaza_payroll_runs.update_one({"id": run_id}, {"$set": {
             "kasbon_applied_at": _now(), "kasbon_applied": res.get("results"),
             "kasbon_apply_error": res.get("message")}})

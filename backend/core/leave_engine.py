@@ -247,6 +247,43 @@ async def restore_leave_days(db, leave: dict, user: dict) -> dict:
     return out
 
 
+async def _hari_terkunci(db, employee_id: str, days: list) -> dict:
+    """{tanggal: kunci} untuk hari yang sudah masuk gaji final."""
+    out = {}
+    for d in days:
+        lock = await ar.attendance_lock(db, employee_id, d)
+        if lock:
+            out[d] = lock
+    return out
+
+
+async def _koreksi_hari_final(db, leave: dict, terkunci: dict, *, kind: str, paid: bool, half_day: bool,
+                              user: dict) -> list:
+    """30 Nov 2026 (owner, spek 6.5): cuti/izin/sakit untuk tanggal yang gajinya sudah final TIDAK mengubah absensi
+    final; dicatat sebagai koreksi absen `penyesuaian_payroll` (mekanisme koreksi yang sama) sehingga selisihnya
+    masuk proses gaji berikutnya. Return id koreksi."""
+    now = _now()
+    ids = []
+    for day, lock in sorted(terkunci.items()):
+        ev = await db.rahaza_attendance_events.find_one({"employee_id": leave["employee_id"], "date": day}, {"_id": 0})
+        doc = {
+            "id": str(uuid.uuid4()), "employee_id": leave["employee_id"], "date": day,
+            "requested": {"status": kind, "leave_request_id": leave["id"], "paid_leave": bool(paid),
+                          "half_day": bool(half_day)},
+            "reason": f"{KIND_LABEL[kind]} disetujui sesudah gaji final ({lock.get('run_number') or 'run final'})",
+            "source": "cuti", "leave_request_id": leave["id"], "event_id": (ev or {}).get("id"),
+            "current": {k: (ev or {}).get(k) for k in ("status", "clock_in", "clock_out", "hours_worked")},
+            "locked_at_request": True, "status": "approved", "apply_mode": "penyesuaian_payroll",
+            "locked_run_id": lock.get("run_id"), "locked_run_number": lock.get("run_number"),
+            "payroll_adjustment": {"status": "pending", "run_id": None, "applied_at": None},
+            "created_by": user.get("id"), "created_by_name": user.get("name", ""), "created_at": now,
+            "decided_by": user.get("id"), "decided_by_name": user.get("name", ""), "decided_at": now, "updated_at": now,
+        }
+        await db.rahaza_attendance_corrections.insert_one(dict(doc))
+        ids.append(doc["id"])
+    return ids
+
+
 async def _ensure_days_unlocked(db, employee_id: str, days: list) -> None:
     for d in days:
         lock = await ar.attendance_lock(db, employee_id, d)
@@ -340,7 +377,8 @@ async def approve_leave_request(db, leave_id: str, user: dict, *, pay_decision: 
     decision = (pay_decision or suggestion["decision"]).strip().lower()
     if decision not in PAY_DECISIONS:
         raise HTTPException(400, "Keputusan pembayaran harus 'dibayar' atau 'tidak dibayar'.")
-    await _ensure_days_unlocked(db, leave["employee_id"], info["days"])
+    # 30 Nov 2026: tanggal yang gajinya sudah final tidak lagi ditolak — jadi koreksi untuk proses gaji berikutnya.
+    terkunci = await _hari_terkunci(db, leave["employee_id"], info["days"])
 
     duration = float(info["working_days"])
     type_unpaid = _is_unpaid(lt)
@@ -385,9 +423,12 @@ async def approve_leave_request(db, leave_id: str, user: dict, *, pay_decision: 
     if deduct:
         for y, v in per_year.items():
             await consume_balance(db, leave["employee_id"], leave["leave_type_id"], y, v)
-    written = await write_leave_days(db, {**leave, "leave_kind": kind}, info["days"], kind=kind,
-                                     paid=decision == "paid", half_day=half, lt=lt, user=user)
-    await db.rahaza_leave_requests.update_one({"id": leave_id}, {"$set": {"attendance_written": written}})
+    written = await write_leave_days(db, {**leave, "leave_kind": kind}, [d for d in info["days"] if d not in terkunci],
+                                     kind=kind, paid=decision == "paid", half_day=half, lt=lt, user=user)
+    koreksi = await _koreksi_hari_final(db, leave, terkunci, kind=kind, paid=decision == "paid", half_day=half,
+                                        user=user) if terkunci else []
+    await db.rahaza_leave_requests.update_one({"id": leave_id}, {"$set": {"attendance_written": written,
+                                                                          "koreksi_gaji_final": koreksi}})
     await _close_approval_requests(db, leave_id, "approved")
 
     fresh = await db.rahaza_leave_requests.find_one({"id": leave_id}, {"_id": 0})
@@ -487,6 +528,13 @@ async def cancel_approved_leave(db, leave: dict, user: dict, reason: str, *, is_
         {"employee_id": leave["employee_id"], "leave_request_id": leave["id"]},
         {"_id": 0, "date": 1}).to_list(400)
     await _ensure_days_unlocked(db, leave["employee_id"], sorted({str(r.get("date"))[:10] for r in rows}))
+    # 30 Nov 2026: hari yang disetujui sesudah gaji final berupa koreksi — boleh dibatalkan selama belum dibayar.
+    koreksi = await db.rahaza_attendance_corrections.find(
+        {"leave_request_id": leave["id"], "status": "approved"}, {"_id": 0}).to_list(400)
+    dibayar = [k for k in koreksi if ((k.get("payroll_adjustment") or {}).get("status") or "pending") != "pending"]
+    if dibayar:
+        raise HTTPException(409, "Sebagian tanggal cuti ini sudah dibayar sebagai koreksi di proses gaji final, "
+                                 "jadi tidak bisa dibatalkan. Ajukan koreksi absen untuk membaliknya.")
 
     # 2026-11-07 (Tahap 7): klaim atomik (pola P9). Dulu tombol Batalkan ditekan dua kali / dua layar
     # bersamaan sama-sama lolos pemeriksaan status → saldo cuti dikembalikan DUA kali (terbukti: cuti 3 hari
@@ -508,6 +556,11 @@ async def cancel_approved_leave(db, leave: dict, user: dict, reason: str, *, is_
                     await restore_balance(db, leave["employee_id"], leave["leave_type_id"], int(y), float(v))
         restored = await restore_leave_days(db, leave, user)
         now = _now()
+        if koreksi:
+            await db.rahaza_attendance_corrections.update_many(
+                {"leave_request_id": leave["id"], "status": "approved", "payroll_adjustment.status": "pending"},
+                {"$set": {"status": "cancelled", "cancelled_at": now, "cancelled_by": user.get("id"),
+                          "cancel_reason": f"Cuti dibatalkan: {reason}", "updated_at": now}})
         await db.rahaza_leave_requests.update_one({"id": leave["id"], "cancel_lock": token}, {"$set": {
             "status": "cancelled", "cancelled_at": now, "cancelled_by": user.get("id"),
             "cancelled_by_name": user.get("name", ""), "cancel_reason": reason,

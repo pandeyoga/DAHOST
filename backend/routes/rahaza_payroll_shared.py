@@ -334,6 +334,12 @@ async def kasbon_claimed_by_other_runs(db, employee_id: str, period_ym: str, kas
     return out
 
 
+def tanggal_cair_kasbon(ks: dict) -> str:
+    """Tanggal cair kasbon/pinjaman (YYYY-MM-DD WIB): isian Keuangan `disbursement_date`, cadangan `disbursed_at`."""
+    from utils.waktu import wib_date_of
+    return str(ks.get("disbursement_date") or "")[:10] or wib_date_of(ks.get("disbursed_at"))
+
+
 async def kasbon_deducted_elsewhere(db, run: dict, payslips: list) -> list:
     """Potongan kasbon di slip `run` yang untuk bulan yang sama SUDAH tercatat dari run lain (atau
     potong gaji manual Keuangan). Dipakai finalisasi sebagai pengaman run draft lama yang dibuat
@@ -1321,6 +1327,12 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
             if outstanding <= 0:
                 continue
             if ks.get("id") in claimed:
+                continue
+            # 30 Nov 2026 (owner, cut-off 26–25): kasbon yang cair SESUDAH akhir periode masuk proses gaji berikutnya.
+            cair = tanggal_cair_kasbon(ks)
+            if cair and cair > str(period_to)[:10]:
+                source_refs.setdefault("kasbon_cair_sesudah_periode", []).append(
+                    {"kasbon_id": ks.get("id"), "tanggal_cair": cair})
                 continue
             # FIN-16: potongan payroll yang SUDAH dicatat Keuangan untuk periode ini tidak dipotong lagi
             if any(r.get("period") == period_ym and r.get("method") == "payroll_deduction"

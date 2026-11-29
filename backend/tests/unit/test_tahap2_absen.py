@@ -381,14 +381,16 @@ class TestSaldoHariKerja:
         out = run(leave_mod.working_days_preview(FakeRequest(), from_date="2026-11-02", to_date="2026-11-08"))
         assert out["working_days"] == 6 and out["weekend_days"] == 1 and out["calendar_days"] == 7
 
-    def test_kunci_payroll_menolak_persetujuan(self, db, monkeypatch):
+    def test_kunci_payroll_jadi_koreksi_proses_berikutnya(self, db, monkeypatch):
+        # 30 Nov 2026 (owner, spek 6.5): dulu ditolak 409; kini disetujui dan dicatat sebagai koreksi absen
+        # `penyesuaian_payroll` — absensi final tidak diubah, selisihnya masuk proses gaji berikutnya.
         as_user(monkeypatch, HR)
         _lock(db)
         _leave(db, f="2026-10-30", t="2026-10-30")
-        with pytest.raises(HTTPException) as ei:
-            run(leave_mod.approve_leave("lv1", FakeRequest({})))
-        assert ei.value.status_code == 409 and "penggajian final" in ei.value.detail
+        run(leave_mod.approve_leave("lv1", FakeRequest({})))
         assert db.rahaza_attendance_events.docs == []
+        kor = db.rahaza_attendance_corrections.docs
+        assert len(kor) == 1 and kor[0]["date"] == "2026-10-30" and kor[0]["apply_mode"] == "penyesuaian_payroll"
 
 
 # ═════════════════════════════════════════════════════════════════════════════

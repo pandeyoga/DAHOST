@@ -85,6 +85,11 @@ def requested_to_patch(day: str, requested: dict) -> dict:
         if cin and cout <= cin:
             out += timedelta(days=1)
         body["clock_out"] = out.isoformat()
+    # 30 Nov 2026: koreksi dari cuti/izin/sakit yang disetujui sesudah gaji final membawa pengajuannya, supaya
+    # mesin gaji menilai dibayar/tidak dibayar sama dengan cuti biasa (rules.classify_days).
+    for k in ("leave_request_id", "paid_leave", "half_day"):
+        if k in requested:
+            body[k] = requested[k]
     return body
 
 
