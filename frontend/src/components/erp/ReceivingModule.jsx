@@ -166,7 +166,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
     location_id: '', location_name: '', notes: '',
     // Sprint 2.1: PO fields
     po_id: '', po_number: '',
-    tanggal_transaksi: tanggalAwal(),
+    tanggal_transaksi: '',   // '' = tidak dipilih → tidak disimpan; tanggal terima ditentukan saat konfirmasi
     items: [EMPTY_ITEM()]
   });
 
@@ -367,7 +367,9 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
           : [];
         return out;
       });
-      const payload = { ...form, items, location_name: loc?.name || form.location_name };
+      const { tanggal_transaksi: tglDipilih, ...isian } = form;
+      const payload = { ...isian, items, location_name: loc?.name || form.location_name,
+        ...(tglDipilih ? { tanggal_transaksi: tglDipilih } : {}) };
       const res = await fetch('/api/wms/legacy/receiving', { method: 'POST', headers, body: JSON.stringify(payload) });
       if (res.ok) {
         const saved = await res.json().catch(() => ({}));
@@ -537,7 +539,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
 
   const resetForm = () => setForm({
     source_type: 'supplier', source_ref: '', supplier_name: '',
-    location_id: '', location_name: '', notes: '', tanggal_transaksi: tanggalAwal(),
+    location_id: '', location_name: '', notes: '', tanggal_transaksi: '',
     items: [EMPTY_ITEM()]
   });
 
@@ -820,7 +822,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
               data-testid="gr-location-select"
             />
           </Isian>
-          <TanggalTransaksiIsian value={form.tanggal_transaksi} testId="gr-tanggal-transaksi"
+          <TanggalTransaksiIsian value={form.tanggal_transaksi || tanggalAwal()} testId="gr-tanggal-transaksi"
             onChange={(v) => setForm(f => ({ ...f, tanggal_transaksi: v }))} />
         </div>
 

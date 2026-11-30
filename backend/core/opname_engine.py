@@ -1097,7 +1097,8 @@ async def submit(db, user: dict, sess: dict, *, confirm_zero: bool = False, note
     ev = await evaluate(db, sess)
     count_date = count_date_of(sess, ev["lines"])
     res = await db[SESS].update_one({"id": sess["id"], "status": "counting"}, {"$set": {
-        "tanggal_transaksi": tanggal_jurnal_sesi(sess, count_date, tgl),
+        # tanggal transaksi hanya disimpan bila staf memilihnya; kosong = tanggal hitung (`tanggal_jurnal_sesi`)
+        **({"tanggal_transaksi": tgl.isoformat()} if tgl else {}),
         "status": "submitted", "submitted_at": now, "count_date": count_date,
         "submitted_by": user.get("id", ""), "submitted_by_name": user.get("name", ""),
         "zero_confirmed": len(belum), "summary": ev["totals"], "notes": notes or sess.get("notes", "")}})

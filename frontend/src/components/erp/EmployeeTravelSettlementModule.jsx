@@ -327,6 +327,7 @@ function SettlementDetail({ stl, token, onClose, onRefresh, user }) {
   const { accounts: cashAccounts, loaded: cashLoaded } = usePaymentCashAccounts(token, 'DA');  // Tahap 8: dinas staf DA
   const [bankAccountId, setBankAccountId] = useState('');
   const [tanggal, setTanggal] = useState(tanggalAwal(stl.tanggal_transaksi));
+  const [tglBayar, setTglBayar] = useState(tanggalAwal());   // sisi bank: hari selisih dibayar / diterima
   useEffect(() => {
     if (bankAccountId || !cashAccounts.length) return;
     if (stl.bank_account_id && cashAccounts.some(a => a.id === stl.bank_account_id)) setBankAccountId(stl.bank_account_id);
@@ -381,7 +382,8 @@ function SettlementDetail({ stl, token, onClose, onRefresh, user }) {
         )}
         {isFinance && stl.status === 'approved' && (
           <Button variant="success"
-            onClick={() => doAction('post', { bank_account_id: bankAccountId, tanggal_transaksi: tanggal })}
+            onClick={() => doAction('post', { bank_account_id: bankAccountId, tanggal_transaksi: tanggal,
+              ...(needsBank ? { payment_date: tglBayar } : {}) })}
             disabled={loading || (needsBank && !bankAccountId)}
             title={needsBank && !bankAccountId ? 'Pilih rekening kas/bank untuk selisih dulu' : undefined}
             data-testid="stl-post-gl-btn">
@@ -425,6 +427,11 @@ function SettlementDetail({ stl, token, onClose, onRefresh, user }) {
             <p className="text-sm font-medium text-foreground">Rekening kas/bank untuk selisih<span className="ml-0.5 text-[hsl(var(--danger-text))]">*</span></p>
             <CashAccountSelect accounts={cashAccounts} loaded={cashLoaded} value={bankAccountId}
               onChange={setBankAccountId} valueKey="id" testId="stl-post-bank-account" />
+            <Isian label={stl.settlement_type === 'return' ? 'Tanggal uang diterima' : 'Tanggal bayar'} wajib
+              petunjuk="Mutasi bank selisih dicatat pada tanggal ini; beban tetap pada tanggal transaksi.">
+              <DatePicker value={tglBayar} onChange={(v) => setTglBayar(v || tanggalAwal())} max={tanggalAwal()}
+                bolehKosong={false} testId="stl-post-tanggal-bayar" />
+            </Isian>
           </div>
         )}
         {isFinance && stl.status === 'approved' && (

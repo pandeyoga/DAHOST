@@ -111,12 +111,92 @@ async def galat_tanggal_transaksi(db, d: date, *, entity: EntityArg = DA, sumber
 
 
 async def periksa_tanggal_transaksi(db, nilai=None, *, entity: EntityArg = DA, sumber: str = "",
-                                    bawaan: Optional[date] = None) -> date:
+                                    bawaan: Optional[date] = None, label: str = "Tanggal transaksi") -> date:
     """Tanggal transaksi yang sah untuk satu dokumen — SATU aturan untuk semua dokumen (lihat docstring modul).
 
-    `nilai` kosong → `bawaan` → hari ini WIB. Melempar HTTP 400 (format / masa depan) atau 409 (bulan ditutup)."""
-    d = baca_tanggal(nilai) or bawaan or today_wib()
+    `nilai` kosong → `bawaan` → hari ini WIB. Melempar HTTP 400 (format / masa depan) atau 409 (bulan ditutup).
+    `label` hanya mengganti kata pembuka pesan (mis. "Tanggal bayar")."""
+    d = baca_tanggal(nilai, label=label) or bawaan or today_wib()
     err = await galat_tanggal_transaksi(db, d, entity=entity, sumber=sumber)
     if err:
-        raise HTTPException(*err)
+        code, msg = err
+        if label != "Tanggal transaksi":
+            msg = msg.replace("Tanggal transaksi", label).replace("tanggal transaksi", label.lower())
+        raise HTTPException(code, msg)
     return d
+
+
+# ══════════════════════════ BEBAN (tanggal nota) vs UANG (tanggal bayar) ══════════════════════════
+# Review 30 Nov 2026: pada klaim biaya, penyelesaian dinas, dan pertanggungjawaban uang muka, satu jurnal memuat sisi
+# BEBAN (ikut tanggal nota) dan sisi KAS/BANK (uang benar-benar keluar/masuk). Bila sisi bank ikut tanggal nota, saldo
+# bank November tidak cocok dengan rekening koran. Aturan: bulan sama → SATU jurnal bertanggal bayar (seperti dulu);
+# bulan beda → DUA jurnal: (a) tanggal nota: baris non-kas + akun perantara; (b) tanggal bayar: baris kas + perantara.
+
+# Bagan akun tidak punya akun "hutang karyawan" khusus; yang terdekat dan sudah dipakai untuk biaya yang masih harus
+# dibayar (profil `accrual_expense`, ongkos permak) adalah 2-1600 Hutang Jangka Pendek Lainnya.
+AKUN_HUTANG_KARYAWAN = "2-1600"
+SUFIKS_BAYAR = "#bayar"
+
+
+def bulan_sama(a: date, b: date) -> bool:
+    return (a.year, a.month) == (b.year, b.month)
+
+
+def _f(v) -> float:
+    return round(float(v or 0), 2)
+
+
+def pisah_baris(lines: list, akun_kas: Iterable[str], perantara: str, keterangan: str = "") -> tuple:
+    """Baris satu jurnal → (baris beban, baris bayar). Baris akun kas/bank pindah ke jurnal bayar; selisihnya ditutup
+    lewat `perantara` (dinettokan ke baris perantara yang sudah ada di jurnal beban, mis. uang muka karyawan)."""
+    kas = set(akun_kas)
+    beban = [dict(ln) for ln in lines if ln.get("account_code") not in kas]
+    bayar = [dict(ln) for ln in lines if ln.get("account_code") in kas]
+    selisih = _f(sum(_f(ln.get("debit")) - _f(ln.get("credit")) for ln in bayar))   # + = kas didebit
+    desc = keterangan or "Perantara beban ↔ pembayaran"
+    sisi = {"debit": selisih, "credit": 0} if selisih > 0 else {"debit": 0, "credit": -selisih}
+    bayar.append({"account_code": perantara, "debit": sisi["credit"], "credit": sisi["debit"], "description": desc})
+    ada = next((ln for ln in beban if ln.get("account_code") == perantara), None)
+    if ada is None:
+        beban.append({"account_code": perantara, "description": desc, **sisi})
+    else:
+        bersih = _f(ada.get("debit")) - _f(ada.get("credit")) + sisi["debit"] - sisi["credit"]
+        ada["debit"], ada["credit"] = (_f(bersih), 0) if bersih > 0 else (0, _f(-bersih))
+    return [ln for ln in beban if _f(ln.get("debit")) or _f(ln.get("credit"))], bayar
+
+
+async def posting_beban_dan_bayar(db, *, posting, cari, tgl_beban: date, tgl_bayar: date, memo: str,
+                                  source_module: str, source_ref: str, lines: list, akun_kas: Iterable[str],
+                                  perantara: str, user: dict, entity: Optional[str] = None) -> dict:
+    """Satu (bulan sama / tanpa baris kas) atau dua jurnal (bulan beda). Idempoten per bagian: jurnal yang sudah ada
+    (`cari`) dipakai ulang, sehingga posting ulang hanya melengkapi bagian yang belum. Bila jurnal bayar gagal, jurnal
+    beban yang BARU dibuat dibatalkan lagi (dokumen tetap belum dibayar dan bisa diulang).
+
+    `posting`/`cari` = `_create_posted_je`/`_find_existing_je` milik pemanggil (supaya penggantinya di uji ikut terpakai).
+    Hasil: {ok, je_id, je_number, je_bayar_id?, je_bayar_number?, terpisah, lines, lines_bayar} | {ok: False, error}."""
+    kas = set(akun_kas)
+    ada_kas = any(ln.get("account_code") in kas for ln in lines)
+    kw = {"entity": entity} if entity else {}
+
+    async def satu(d, ref, baris, catatan):
+        lama = await cari(db, source_module, ref)
+        if lama:
+            return {"ok": True, "je_id": lama.get("id"), "je_number": lama.get("je_number"), "already_posted": True}
+        return await posting(db, d, catatan, source_module, ref, baris, user, **kw)
+
+    if not ada_kas or bulan_sama(tgl_beban, tgl_bayar):
+        res = await satu(tgl_bayar if ada_kas else tgl_beban, source_ref, lines, memo)
+        return {**res, "terpisah": False, "lines": lines, "lines_bayar": []}
+    beban, bayar = pisah_baris(lines, kas, perantara, f"{memo} — perantara pembayaran")
+    a = await satu(tgl_beban, source_ref, beban, memo)
+    if not a.get("ok"):
+        return {**a, "terpisah": True}
+    b = await satu(tgl_bayar, f"{source_ref}{SUFIKS_BAYAR}", bayar, f"{memo} — pembayaran")
+    if not b.get("ok"):
+        if not a.get("already_posted"):
+            from routes import rahaza_posting as rp
+            await rp._void_je_by_source(db, source_module, source_ref, user,
+                                        reason="jurnal pembayaran gagal", boleh_balik=False, **kw)
+        return {"ok": False, "error": b.get("error"), "terpisah": True}
+    return {"ok": True, "je_id": a.get("je_id"), "je_number": a.get("je_number"), "je_bayar_id": b.get("je_id"),
+            "je_bayar_number": b.get("je_number"), "terpisah": True, "lines": beban, "lines_bayar": bayar}

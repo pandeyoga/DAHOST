@@ -295,7 +295,7 @@ function PayForm({ claim, token, onClose, aksi }) {
           <DatePicker value={payDate} onChange={setPayDate} bolehKosong={false} testId="claim-pay-date" />
         </Isian>
         <TanggalTransaksiIsian value={tanggal} onChange={setTanggal} testId="claim-pay-tanggal-transaksi"
-          petunjuk="Jurnal klaim memakai tanggal nota ini, bukan tanggal bayar. Bulan yang sudah ditutup tidak bisa dipilih." />
+          petunjuk="Beban klaim dicatat pada tanggal nota ini; uang keluar dicatat pada tanggal bayar. Bulan yang sudah ditutup tidak bisa dipilih." />
       </div>
     </FormPopup>
   );

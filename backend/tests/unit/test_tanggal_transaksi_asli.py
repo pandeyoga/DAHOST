@@ -396,6 +396,23 @@ def test_opname_bawaan_tanggal_hitung(opn):
     assert opn.jes[-1]["date"] == date(2026, 12, 1) and out["tanggal_transaksi"] == "2026-12-01"
 
 
+def test_opname_diajukan_tanpa_pilihan_tanggal_jurnal_ikut_tanggal_hitung(opn):
+    """Sesi dibuka 28 Nov tanpa memilih tanggal, dihitung sampai 1 Des → jurnal 1 Des (tanggal hitung), bukan 28 Nov;
+    tanggal transaksi hanya tersimpan bila staf memilihnya."""
+    s = opn.db[opn.eng.SESS].docs[0]
+    s.update({"status": "counting", "created_at": datetime(2026, 11, 28, 2, 0, tzinfo=UTC), "count_date": None})
+    sess = run(opn.eng.submit(opn.db, SA, opn.sess()))
+    assert sess["count_date"] == "2026-12-01" and not sess.get("tanggal_transaksi")
+    run(opn.eng.approve(opn.db, SA, opn.sess()))
+    assert [j["date"] for j in opn.jes] == [date(2026, 12, 1)]
+
+
+def test_opname_diajukan_dengan_pilihan_tanggal_disimpan(opn):
+    opn.db[opn.eng.SESS].docs[0].update({"status": "counting", "count_date": None})
+    sess = run(opn.eng.submit(opn.db, SA, opn.sess(), tanggal_transaksi="2026-11-30"))
+    assert sess["tanggal_transaksi"] == "2026-11-30"
+
+
 def test_opname_sesi_baru_menyimpan_tanggal_per_akhir_bulan(monkeypatch):
     from core import opname_engine as eng
     import utils.counters as uc

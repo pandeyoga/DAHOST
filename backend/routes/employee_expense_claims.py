@@ -566,10 +566,12 @@ async def _disburse_claim_locked(db, claim_id: str, payload, user: dict):
         raise HTTPException(400, 'Total klaim 0, tidak bisa disburse')
 
     now = _now()
-    # 30 Nov 2026 (B6a, owner): tanggal jurnal = TANGGAL TRANSAKSI ASLI klaim (tanggal nota) — nota November yang dicairkan
+    # 30 Nov 2026 (B6a, owner): BEBAN klaim ikut TANGGAL TRANSAKSI ASLI (tanggal nota) — nota November yang dicairkan
     # Desember tetap beban November. Urutan: isian Keuangan saat cair → tanggal di klaim → tanggal cair (klaim lama
-    # sebelum fitur ini, perilaku 2 Nov 2026) → hari ini. Tanggal cair tetap dicatat di `paid_date`.
-    paid_date = parse_ymd(payload.payment_date, field='tanggal pencairan klaim')
+    # sebelum fitur ini) → hari ini. Sisi BANK ikut tanggal cair (`paid_date`) supaya saldo bank = rekening koran.
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    paid_date = await periksa_tanggal_transaksi(db, parse_ymd(payload.payment_date, field='tanggal pencairan klaim'),
+                                                sumber='expense_claim', label='Tanggal bayar')
     je_date = await _tanggal_transaksi(db, payload.tanggal_transaksi or doc.get('tanggal_transaksi'), bawaan=paid_date)
 
     # RC-05: posting WAJIB lewat engine rahaza_posting (idempoten, validasi COA/saldo/periode).
@@ -599,12 +601,14 @@ async def _disburse_claim_locked(db, claim_id: str, payload, user: dict):
         {'account_code': gl_debit_code, 'debit': amount, 'credit': 0, 'description': memo, 'cost_center_id': doc.get('cost_center_id', '')},
         {'account_code': credit_code, 'debit': 0, 'credit': amount, 'description': memo, 'cost_center_id': ''},
     ]
-    je_res = await _create_posted_je(
-        db, je_date, memo,
-        source_module='expense_claim',
-        source_ref=doc.get('claim_number') or claim_id,
-        lines_raw=lines, user=user,
-    )
+    # Bulan nota = bulan cair → satu jurnal bertanggal cair. Beda bulan → (a) tanggal nota: Dr beban / Cr hutang karyawan
+    # (2-1600) · (b) tanggal cair: Dr hutang karyawan / Cr bank (`core.tanggal_transaksi.posting_beban_dan_bayar`).
+    from core.tanggal_transaksi import AKUN_HUTANG_KARYAWAN, posting_beban_dan_bayar
+    from routes.rahaza_posting import _find_existing_je
+    je_res = await posting_beban_dan_bayar(
+        db, posting=_create_posted_je, cari=_find_existing_je, tgl_beban=je_date, tgl_bayar=paid_date, memo=memo,
+        source_module='expense_claim', source_ref=doc.get('claim_number') or claim_id, lines=lines,
+        akun_kas={credit_code}, perantara=AKUN_HUTANG_KARYAWAN, user=user)
     if not je_res.get('ok'):
         raise HTTPException(400, f"Posting GL gagal: {je_res.get('error')}")
     je_id = je_res['je_id']
@@ -624,6 +628,8 @@ async def _disburse_claim_locked(db, claim_id: str, payload, user: dict):
             'bank_account_id': bank_acc_id or doc.get('bank_account_id', ''),
             'tanggal_transaksi': je_date.isoformat(),
             'paid_date': paid_date.isoformat(),
+            **({'gl_je_bayar_id': je_res.get('je_bayar_id'), 'gl_je_bayar_number': je_res.get('je_bayar_number')}
+               if je_res.get('terpisah') else {}),
             'updated_at': now,
         }}
     )
