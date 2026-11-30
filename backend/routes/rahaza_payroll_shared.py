@@ -1489,6 +1489,26 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
 # RUN: PERINGATAN, HITUNG ULANG, PEMISAHAN TUGAS, KUNCI (Tahap 2, 2026-11-06)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+LABEL_PERINGATAN = {
+    "pph21_overpaid": "PPh 21 lebih potong", "no_work_days": "Periode tanpa hari kerja di kalender kerja",
+    "not_employed": "Tanggal masuk/keluar di luar periode", "attendance_missing": "Absensi belum lengkap",
+    "overtime_no_attendance": "Lembur tanpa catatan absen", "overtime_limit": "Lembur melebihi batas PP 35/2021",
+    "overtime_rate_zero": "Lembur tanpa tarif", "recalc_skipped": "Slip tidak ikut dihitung ulang",
+}
+
+
+def peringatan_total(warnings: list) -> list:
+    """30 Nov 2026 (pengguna): Finance/Accounting hanya melihat TOTAL gaji — peringatan run dikelompokkan per jenis
+    dengan jumlah staf, tanpa nama staf atau angka per orang dari teks aslinya."""
+    out: dict = {}
+    for w in warnings or []:
+        jenis = w.get("type") if w.get("type") in LABEL_PERINGATAN else "lain"
+        g = out.setdefault(jenis, {"type": jenis, "jumlah": 0,
+                                   "message": LABEL_PERINGATAN.get(jenis, "Peringatan lain")})
+        g["jumlah"] += 1
+    return list(out.values())
+
+
 def run_warnings(payslips: list) -> list:
     """Peringatan run dari slip (ditampilkan di layar Proses Gaji)."""
     return [{"type": w.get("type"), "employee_id": s.get("employee_id"), "employee_name": s.get("employee_name") or "",

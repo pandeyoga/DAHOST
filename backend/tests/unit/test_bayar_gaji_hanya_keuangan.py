@@ -5,6 +5,7 @@ import importlib.util
 import os
 import sys
 
+os.environ.setdefault("JWT_SECRET", "uji-hermetik-secret")   # log_audit → auth; uji ini harus lulus sendirian
 BACKEND = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, BACKEND)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
