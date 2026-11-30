@@ -80,7 +80,8 @@ async def start_opname(request: Request):
         body = {}
     doc = await eng.create_session(db, user, location_id=body.get("location_id") or await _accessory_location_id(db),
                                    kinds=["aksesoris"], material_codes=body.get("material_codes") or [],
-                                   notes=body.get("notes", ""), source="aksesoris")
+                                   notes=body.get("notes", ""), source="aksesoris",
+                                   tanggal_transaksi=body.get("tanggal_transaksi") or None)
     await log_activity(user.get("id", ""), user.get("name", ""), "acc_opname_create", eng.SESS,
                        f"Opname aksesoris {doc['session_no']} {doc['scope_label']}")
     view = await eng.session_view(db, await eng.get_session(db, doc["id"]))
@@ -127,7 +128,8 @@ async def _submit(request: Request, session_id: str):
         body = {}
     sess = await eng.get_session(db, session_id, for_write=True)
     sess = await eng.submit(db, user, sess, confirm_zero=bool((body or {}).get("confirm_zero")),
-                            notes=(body or {}).get("notes", ""))
+                            notes=(body or {}).get("notes", ""),
+                            tanggal_transaksi=(body or {}).get("tanggal_transaksi") or None)
     return {"ok": True, "status": "pending_approval", "session_no": sess.get("session_no"),
             "counted_items": (sess.get("summary") or {}).get("counted", 0),
             "variance_items": (sess.get("summary") or {}).get("with_variance", 0)}
@@ -153,7 +155,12 @@ async def approve_opname(session_id: str, request: Request):
     db = get_db()
     sess = await eng.get_session(db, session_id, for_write=True)
     assert_can_approve(user, "menyetujui opname aksesoris", sess)   # 2026-11-09: stok awal = Keuangan/owner
-    sess = await eng.approve(db, user, sess)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 — badan kosong (klien lama)
+        body = {}
+    # 30 Nov 2026 (B6a): tanggal transaksi opname dari layar penyetuju (kosong = tanggal sesi / tanggal hitung)
+    sess = await eng.approve(db, user, sess, tanggal_transaksi=(body or {}).get("tanggal_transaksi") or None)
     summ = sess.get("summary") or {}
     # 14 Nov 2026: + `summary` (ringkasan sesi sama dengan /api/wms/opname3/approve) — layar Sesi Opname di Portal
     # Aksesoris menyetujui sesi aksesoris lewat pintu ini (centang Stok Opname Aksesoris › Setujui).

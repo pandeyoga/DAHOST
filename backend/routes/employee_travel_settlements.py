@@ -173,12 +173,15 @@ class SettlementCreate(BaseModel):
     bank_account_id: Optional[str] = ''   # override bank account for selisih payment
     # SESI #27 — nomor ketikan staf (HANYA dipakai bila kebijakan = MANUAL).
     settlement_number: Optional[str] = ''
+    # 30 Nov 2026 (B6a): tanggal transaksi asli (tanggal nota/selesai dinas) = tanggal jurnal; kosong = hari ini WIB
+    tanggal_transaksi: Optional[str] = ''
 
 
 class SettlementUpdate(BaseModel):
     actual_items: Optional[List[SettlementItem]] = None
     notes: Optional[str] = None
     bank_account_id: Optional[str] = None
+    tanggal_transaksi: Optional[str] = None
 
 
 class ApprovePayload(BaseModel):
@@ -192,6 +195,14 @@ class RejectPayload(BaseModel):
 class PostPayload(BaseModel):
     bank_account_id: Optional[str] = ''
     note: Optional[str] = ''
+    # 30 Nov 2026 (B6a): Keuangan boleh mengganti tanggal transaksi saat posting (mis. bulan nota sudah ditutup)
+    tanggal_transaksi: Optional[str] = ''
+
+
+async def _tanggal_transaksi(db, nilai, bawaan=None):
+    """Satu aturan tanggal transaksi (`core.tanggal_transaksi`) — jurnal penyelesaian dinas di buku DA."""
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    return await periksa_tanggal_transaksi(db, nilai, sumber='travel_settlement', bawaan=bawaan)
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────────
@@ -236,6 +247,7 @@ async def create_settlement(req_id: str, body: SettlementCreate, user: dict = De
             "Hapus atau reject dulu sebelum membuat yang baru."
         )
 
+    tgl = await _tanggal_transaksi(db, body.tanggal_transaksi)      # 30 Nov 2026 (B6a), sebelum nomor terbit
     items = [it.model_dump() for it in (body.actual_items or [])]
     total_actual = _calc_total(items)
     # FIN-12: hanya uang muka yang BENAR-BENAR dibayar; status 'approved' (belum dibayar) → advance = 0 (penuh 'additional')
@@ -270,6 +282,7 @@ async def create_settlement(req_id: str, body: SettlementCreate, user: dict = De
         # Settlement meta
         'bank_account_id': body.bank_account_id or '',
         'notes': body.notes or '',
+        'tanggal_transaksi': tgl.isoformat(),
         'status': 'draft',
         'approval_note': '',
         'reject_reason': '',
@@ -520,6 +533,8 @@ async def update_settlement(stl_id: str, body: SettlementUpdate, user: dict = De
         upd['notes'] = body.notes
     if body.bank_account_id is not None:
         upd['bank_account_id'] = body.bank_account_id
+    if body.tanggal_transaksi:
+        upd['tanggal_transaksi'] = (await _tanggal_transaksi(db, body.tanggal_transaksi)).isoformat()
 
     await db.employee_travel_settlements.update_one({'id': stl_id}, {'$set': upd})
     updated = await _get_or_404(db, stl_id)
@@ -695,7 +710,8 @@ async def _post_settlement_gl_locked(db, stl_id: str, payload, user: dict):
             bank_gl_code = ba.get('gl_account_code') or ba.get('code')
 
     now = _now()
-    je_date = today_wib()
+    # 30 Nov 2026 (B6a): jurnal = tanggal transaksi asli (isian Keuangan saat posting → tanggal di dokumen → hari ini)
+    je_date = await _tanggal_transaksi(db, payload.tanggal_transaksi or doc.get('tanggal_transaksi'))
     memo = f"Settlement Dinas {doc.get('settlement_number')} — {doc.get('employee_name', '')} — {doc.get('destination', '')}"
 
     lines = []
@@ -772,6 +788,7 @@ async def _post_settlement_gl_locked(db, stl_id: str, payload, user: dict):
             'gl_je_id': je_id,
             'gl_je_number': je_number,
             'gl_je_lines': lines,
+            'tanggal_transaksi': je_date.isoformat(),
             'updated_at': now,
         }}
     )
@@ -959,6 +976,13 @@ async def bulk_post_settlements(body: BulkPostSettlementRequest, user: dict = De
             if _stale:
                 results['failed'].append({'id': stl_id, 'reason': _stale})
                 continue
+            # 30 Nov 2026 (B6a): tiap penyelesaian dijurnal pada tanggal transaksinya sendiri (bulan ditutup → gagal)
+            from core.tanggal_transaksi import baca_tanggal, galat_tanggal_transaksi
+            je_date = baca_tanggal(doc.get('tanggal_transaksi')) or today_wib()
+            _galat = await galat_tanggal_transaksi(db, je_date, sumber='travel_settlement')
+            if _galat:
+                results['failed'].append({'id': stl_id, 'reason': _galat[1]})
+                continue
 
             # FIN-20b: fungsi _generate_je_number/_create_journal_entry tidak ada → pakai engine _create_posted_je
             from routes.rahaza_posting import _create_posted_je
@@ -988,7 +1012,7 @@ async def bulk_post_settlements(body: BulkPostSettlementRequest, user: dict = De
                 })
 
             je_res = await _create_posted_je(
-                db, today_wib(), f'Settlement {doc.get("trip_number")} — {doc.get("destination")}',
+                db, je_date, f'Settlement {doc.get("trip_number")} — {doc.get("destination")}',
                 source_module='travel_settlement', source_ref=doc.get('settlement_number') or stl_id,
                 lines_raw=je_lines, user=user,
             )
@@ -1006,6 +1030,7 @@ async def bulk_post_settlements(body: BulkPostSettlementRequest, user: dict = De
                     'gl_je_id': je_id,
                     'gl_je_number': je_number,
                     'gl_je_lines': je_lines,
+                    'tanggal_transaksi': je_date.isoformat(),
                     'posted_at': now,
                     'posted_by': user.get('id'),
                     'posted_by_name': user.get('name'),

@@ -27,6 +27,7 @@ import { formatRupiah, formatDateID } from '@/lib/format';
 import CashAccountSelect, { usePaymentCashAccounts } from '../SdmCashAccountSelect';
 import { todayWIB } from '../../../lib/waktu';
 import { EmptyState, StatusBadge } from '../moduleAtoms';
+import TanggalTransaksiIsian from '../TanggalTransaksiIsian';
 import PageLayout from '../layout/PageLayout';
 
 const API = process.env.REACT_APP_BACKEND_URL || '';
@@ -167,7 +168,9 @@ function SettleDialog({ advance, onClose, onDone }) {
         method: 'POST', headers: authH(),
         body: JSON.stringify({
           items: rows.map(it => ({ ...it, amount: Number(it.amount) })), returned_amount: Number(returned) || 0,
-          settle_date: date, memo, return_cash_account_id: Number(returned) > 0 ? (returnAcc || undefined) : undefined,
+          // 30 Nov 2026 (B6a): tanggal nota = tanggal jurnal (`settle_date` = nama lama, dikirim sama)
+          tanggal_transaksi: date, settle_date: date, memo,
+          return_cash_account_id: Number(returned) > 0 ? (returnAcc || undefined) : undefined,
         }),
       });
       const d = await r.json().catch(() => ({}));
@@ -201,9 +204,8 @@ function SettleDialog({ advance, onClose, onDone }) {
         <Isian label="Sisa uang dikembalikan">
           <MoneyInput value={returned} onChange={e => setReturned(e.target.value)} data-testid="settle-returned" />
         </Isian>
-        <Isian label="Tanggal">
-          <DatePicker value={date} onChange={v => setDate(v || todayWIB())} bolehKosong={false} testId="settle-date" />
-        </Isian>
+        <TanggalTransaksiIsian value={date} onChange={setDate} testId="settle-date"
+          petunjuk="Isi tanggal nota bila dicatat setelah hari itu. Bulan yang sudah ditutup tidak bisa dipilih." />
       </div>
       {Number(returned) > 0 && (
         <Isian label="Sisa uang masuk ke rekening">

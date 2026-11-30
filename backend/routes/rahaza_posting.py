@@ -1409,7 +1409,7 @@ async def _post_ap_invoice_from_gr(db, invoice: dict, user: dict, *, mapping: di
 
 
 async def post_inventory_value_gap(db, *, material_id: str, amount: float, source_ref: str, memo: str,
-                                   user: dict, counter: str = "adjustment") -> dict:
+                                   user: dict, counter: str = "adjustment", je_date: Optional[date] = None) -> dict:
     """2026-11-06 (Tahap 2): koreksi NILAI persediaan bahan/aksesoris tanpa mutasi qty (stok = buku besar).
 
     `amount` > 0 ⇒ Dr persediaan (per jenis, profil `inventory_adjust`) / Cr lawan; < 0 ⇒ sebaliknya.
@@ -1442,7 +1442,8 @@ async def post_inventory_value_gap(db, *, material_id: str, amount: float, sourc
     else:
         lines = [{"account_code": ctr, "debit": a, "credit": 0, "description": desc},
                  {"account_code": inv_code, "debit": 0, "credit": a, "description": desc}]
-    return await _create_posted_je(db, today_wib(), desc, "inventory_value_gap", source_ref, lines, user or {})
+    return await _create_posted_je(db, je_date or today_wib(), desc, "inventory_value_gap", source_ref, lines,
+                                   user or {})
 
 
 async def post_ap_payment(db, invoice: dict, amount: float, cash_account_id: Optional[str], payment_date: str, user: dict, movement_id: Optional[str] = None, discount_taken: float = 0, labels: Optional[dict] = None) -> dict:
@@ -1959,7 +1960,9 @@ async def post_inventory_receive(db, movement: dict, user: dict) -> dict:
         return result
 
     try:  # tanggal kalender WIB dari stempel UTC (buku = bulan kalender WIB), bukan hari UTC
-        je_date = date.fromisoformat(wib_date_of(movement.get("timestamp") or movement.get("created_at")) or wib_date_str())
+        # 30 Nov 2026 (B6a): mutasi GR membawa tanggal terima asli (`tanggal_transaksi`) — itu yang dipakai
+        je_date = date.fromisoformat(wib_date_of(movement.get("tanggal_transaksi") or movement.get("timestamp")
+                                                 or movement.get("created_at")) or wib_date_str())
     except Exception:
         je_date = today_wib()
     memo = f"Material Receive · {movement.get('material_name') or movement.get('material_id')}"
@@ -2059,7 +2062,9 @@ async def post_inventory_issue(db, mi: dict, user: dict) -> dict:
             "items": [{**it, "unit_cost_applied": cost_by_mat.get(it.get("material_id"), it.get("unit_cost_applied"))} for it in items_mi]}})
 
     try:
-        je_date = date.fromisoformat(wib_date_of(mi.get("issued_at") or mi.get("created_at")) or wib_date_str())
+        # 30 Nov 2026 (B6a): kiriman ke CMT membawa tanggal transaksi asli (tanggal kirim) — jurnal bahan ikut tanggal itu
+        je_date = date.fromisoformat(wib_date_of(mi.get("tanggal_transaksi") or mi.get("issued_at")
+                                                 or mi.get("created_at")) or wib_date_str())
     except Exception:
         je_date = today_wib()
     if maklon:
@@ -3351,7 +3356,9 @@ async def post_wip_to_fg_on_cmt_receipt(db, receipt: dict, layer_ids: list, user
     je_date = today_wib()
     # koreksi (suffix) dibukukan pada hari koreksinya, bukan tanggal QC lama (periode bisa sudah tutup).
     # Stempel QC/setuju/terima = UTC → tanggal kalender WIB; `receipt_date` isian 'YYYY-MM-DD' tetap apa adanya.
-    for k in (() if suffix else ("qc_completed_at", "approved_at", "received_at", "receipt_date")):
+    # 30 Nov 2026 (B6a): `tanggal_transaksi` penerimaan didahulukan — tagihan CMT memakai tanggal yang SAMA
+    # (`production_maklon_bridge.tanggal_tagihan_cmt`), jadi WIP→FG dan hutang jahit tidak terbelah dua bulan.
+    for k in (() if suffix else ("tanggal_transaksi", "qc_completed_at", "approved_at", "received_at", "receipt_date")):
         if receipt.get(k):
             try:
                 je_date = date.fromisoformat(wib_date_of(receipt[k]))

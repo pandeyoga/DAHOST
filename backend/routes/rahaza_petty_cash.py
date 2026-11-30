@@ -111,7 +111,9 @@ class AdvanceSettleIn(BaseModel):
     """Pertanggungjawaban uang muka: nota per kategori + sisa uang yang dikembalikan ke kas kecil."""
     items: List[SettleItem] = Field(default_factory=list)
     returned_amount: float = Field(0.0, ge=0)
-    settle_date: Optional[str] = None
+    settle_date: Optional[str] = None     # nama lama; sama dengan `tanggal_transaksi`
+    # 30 Nov 2026 (B6a): tanggal transaksi asli (tanggal nota) = tanggal jurnal; kosong = hari ini WIB
+    tanggal_transaksi: Optional[str] = None
     memo: Optional[str] = None
     # 2026-11-04: rekening penerima sisa uang; kosong ⇒ rekening asal uang muka (atau dana kas kecil lama)
     return_cash_account_id: Optional[str] = None
@@ -757,11 +759,14 @@ async def settle_advance(txn_id: str, body: AdvanceSettleIn, user: dict = Depend
         fund = await _get_fund_or_404(db, adv['fund_id'])
         if returned > 0 and fund.get('status') != 'active':
             raise HTTPException(400, 'Dana kas kecil sudah tidak aktif — pilih rekening penerima sisa uang.')
-    settle_date = (body.settle_date or str(today_wib()))[:10]
-    try:
-        date.fromisoformat(settle_date)
-    except ValueError:
-        raise HTTPException(400, 'Format settle_date harus YYYY-MM-DD.')
+    # 30 Nov 2026 (B6a, owner): tanggal nota boleh mundur ke bulan yang belum ditutup, tidak ke masa depan; diperiksa
+    # SEBELUM uang muka dicadangkan. CV = pemilik rekening kas yang dijurnal (sama dengan `_post_petty_cash_txn`).
+    from core import entities as ent_mod
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    _kas_gl = ret_gl or adv.get('cash_gl_code') or await _petty_cash_account_code(db)
+    settle_date = (await periksa_tanggal_transaksi(
+        db, body.tanggal_transaksi or body.settle_date, sumber='petty_cash_expense',
+        entity=adv.get('entity') or await ent_mod.cash_account_entity(db, gl_code=_kas_gl) or ent_mod.DA)).isoformat()
 
     # Cadangkan dulu secara atomik (penjaga balapan dua pertanggungjawaban sekaligus).
     res = await db.rahaza_petty_cash_txns.update_one(
@@ -772,7 +777,8 @@ async def settle_advance(txn_id: str, body: AdvanceSettleIn, user: dict = Depend
     now = _now()
     stl = {
         'id': _uid(), 'fund_id': adv['fund_id'], 'txn_type': 'advance_settlement', 'amount': total,
-        'txn_date': settle_date, 'advance_txn_id': txn_id, 'advance_ref': adv.get('gl_je_number') or txn_id[:8],
+        'txn_date': settle_date, 'tanggal_transaksi': settle_date,
+        'advance_txn_id': txn_id, 'advance_ref': adv.get('gl_je_number') or txn_id[:8],
         'advance_account_code': adv.get('advance_account_code') or await _employee_advance_code(db),
         'employee_id': adv.get('employee_id'), 'employee_name': adv.get('employee_name'),
         'payee': adv.get('employee_name') or '', 'items': items, 'returned_amount': returned,

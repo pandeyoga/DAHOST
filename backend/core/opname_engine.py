@@ -716,8 +716,12 @@ async def _resolve_areas(db, sc: dict, ids: list) -> tuple:
 async def create_session(db, user: dict, *, location_id: str, sub_type: str = "", sub_id: str = "",
                          sub_ids: Iterable[str] = (), kinds: Iterable[str] = (), material_ids: Iterable[str] = (),
                          material_codes: Iterable[str] = (), notes: str = "", source: str = "gudang",
-                         opening: bool = False, with_areas: bool = False, extra: Optional[dict] = None) -> dict:
+                         opening: bool = False, with_areas: bool = False, extra: Optional[dict] = None,
+                         tanggal_transaksi=None) -> dict:
     """Sesi opname baru.
+
+    `tanggal_transaksi` (30 Nov 2026, B6a): tanggal opname "per" (mis. dihitung 1 Des, bertanggal 30 Nov). Opsional;
+    kosong = tanggal hitung. Jurnal selisih memakai tanggal ini (lihat `tanggal_jurnal_sesi`).
 
     Cakupan (2026-11-10, bertingkat):
       * `sub_type=''`                → seluruh lokasi; `with_areas=True` = gudang + semua zona anaknya.
@@ -727,6 +731,7 @@ async def create_session(db, user: dict, *, location_id: str, sub_type: str = ""
     from utils.counters import gen_prefixed_number
     if not location_id:
         raise HTTPException(400, "Lokasi wajib dipilih (Sesi Opname per lokasi)")
+    tgl = await _periksa_tanggal(db, tanggal_transaksi) if tanggal_transaksi else None
     sub_type = (sub_type or "").strip()
     ids = list(dict.fromkeys(str(x).strip() for x in [sub_id, *(sub_ids or [])] if x and str(x).strip()))
     if sub_type and sub_type not in SUB_TYPES + (SUB_AREA,):
@@ -826,6 +831,7 @@ async def create_session(db, user: dict, *, location_id: str, sub_type: str = ""
         "lines": lines, "notes": notes or "",
         "created_by": user.get("id", ""), "created_by_name": user.get("name", ""), "created_at": snapshot_at,
         "submitted_at": None, "approved_at": None, "approved_by": None, "summary": None,
+        **({"tanggal_transaksi": tgl.isoformat()} if tgl else {}),
         **(extra or {}),
     }
     await db[SESS].insert_one(dict(doc))
@@ -1027,6 +1033,18 @@ def count_date_of(sess: dict, ev_lines: list) -> str:
     return wib_date(max(ts) if ts else sess.get("snapshot_at"))
 
 
+async def _periksa_tanggal(db, nilai, bawaan=None):
+    """30 Nov 2026 (B6a): satu aturan tanggal transaksi (`core.tanggal_transaksi`) — buku DA (jurnal opname DA)."""
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    return await periksa_tanggal_transaksi(db, nilai, sumber=VARIANCE_EVENT, bawaan=bawaan)
+
+
+def tanggal_jurnal_sesi(sess: dict, count_date: str, tanggal_transaksi=None) -> str:
+    """Tanggal jurnal opname: isian saat approve → tanggal tersimpan di sesi → tanggal hitung (perilaku lama)."""
+    from core.tanggal_transaksi import iso
+    return iso(tanggal_transaksi) or iso(sess.get("tanggal_transaksi")) or str(count_date or "")[:10]
+
+
 _BLIND_FIELDS = ("snapshot_qty", "system_qty", "mutation_qty", "variance_qty", "variance_value", "unit_cost")
 
 
@@ -1054,8 +1072,10 @@ async def session_view(db, sess: dict) -> dict:
 
 
 # ═════════════════════════════ ALUR STATUS ═════════════════════════════
-async def submit(db, user: dict, sess: dict, *, confirm_zero: bool = False, notes: str = "") -> dict:
+async def submit(db, user: dict, sess: dict, *, confirm_zero: bool = False, notes: str = "",
+                 tanggal_transaksi=None) -> dict:
     _require_status(sess, "counting")
+    tgl = await _periksa_tanggal(db, tanggal_transaksi) if tanggal_transaksi else None
     ev = await evaluate(db, sess)
     belum = [x for x in ev["lines"] if x["status"] == ST_BELUM]
     if not any(x["status"] != ST_BELUM for x in ev["lines"]) and not confirm_zero:
@@ -1075,8 +1095,10 @@ async def submit(db, user: dict, sess: dict, *, confirm_zero: bool = False, note
                                   array_filters=[{"l.key": {"$in": [x["key"] for x in belum]}}])
     sess = await get_session(db, sess["id"])
     ev = await evaluate(db, sess)
+    count_date = count_date_of(sess, ev["lines"])
     res = await db[SESS].update_one({"id": sess["id"], "status": "counting"}, {"$set": {
-        "status": "submitted", "submitted_at": now, "count_date": count_date_of(sess, ev["lines"]),
+        "tanggal_transaksi": tanggal_jurnal_sesi(sess, count_date, tgl),
+        "status": "submitted", "submitted_at": now, "count_date": count_date,
         "submitted_by": user.get("id", ""), "submitted_by_name": user.get("name", ""),
         "zero_confirmed": len(belum), "summary": ev["totals"], "notes": notes or sess.get("notes", "")}})
     if not res.matched_count:
@@ -1280,19 +1302,25 @@ def home_location_for(line: dict, *, default: str, zone_home: dict, pos_zone: di
     return default
 
 
-async def approve(db, user: dict, sess: dict) -> dict:
+async def approve(db, user: dict, sess: dict, *, tanggal_transaksi=None) -> dict:
     """GERBANG SUPERVISOR. Level lokasi: set saldo = hitung (+ mutasi sesudah dihitung), penempatan,
     satu jurnal. Level rak: penempatan saja. Aman diulang bila gagal di tengah (baris yang sudah
-    diterapkan dicatat di `applied_keys`)."""
+    diterapkan dicatat di `applied_keys`).
+
+    30 Nov 2026 (B6a): jurnal selisih bertanggal `tanggal_transaksi` (isian approve → sesi → tanggal hitung), mis.
+    dihitung 1 Des tetapi "per 30 Nov". Bulan ditutup / masa depan ditolak SEBELUM stok disentuh."""
     _require_status(sess, "submitted", "approving")
     ev = await evaluate(db, sess)
     if any(x["status"] == ST_BELUM for x in ev["lines"]):
         raise HTTPException(409, "Masih ada baris belum dihitung — ajukan ulang dengan konfirmasi 'anggap 0'")
     count_date = sess.get("count_date") or count_date_of(sess, ev["lines"])
+    level = sess.get("level") or LEVEL_LOKASI
+    tgl_jurnal = tanggal_jurnal_sesi(sess, count_date, tanggal_transaksi)
+    if level == LEVEL_LOKASI:            # level rak tidak menjurnal apa pun
+        tgl_jurnal = (await _periksa_tanggal(db, tgl_jurnal)).isoformat()
     await check_scan_out_sheets(db, sess, count_date)
     if is_opening(sess):
         await check_opening(db, sess, ev)
-    level = sess.get("level") or LEVEL_LOKASI
     loc_ids = sess.get("location_ids") or [sess["location_id"]]
     mids = sorted({x["material_id"] for x in ev["lines"]})
     rows = await _stock_rows(db, mids, loc_ids)
@@ -1336,7 +1364,7 @@ async def approve(db, user: dict, sess: dict) -> dict:
         raise HTTPException(409, "Sesi sedang/sudah diproses pengguna lain")
     try:
         return await _apply_approval(db, user, sess, ev, level, rows, meta, sc, plans, place_changes,
-                                     findings, count_date)
+                                     findings, count_date, tgl_jurnal)
     except BaseException:
         # 2026-11-06 (Tahap 1): klaim dilepas bila gagal — sesi bisa disetujui ulang. Aman diulang:
         # baris yang sudah diterapkan tercatat di `applied_keys`, jurnal idempoten `opname:{id}`.
@@ -1346,7 +1374,8 @@ async def approve(db, user: dict, sess: dict) -> dict:
 
 
 async def _apply_approval(db, user: dict, sess: dict, ev: dict, level: str, rows: dict, meta: dict,
-                          sc: dict, plans: list, place_changes: dict, findings: list, count_date: str) -> dict:
+                          sc: dict, plans: list, place_changes: dict, findings: list, count_date: str,
+                          tgl_jurnal: str = "") -> dict:
     actor = {"id": user.get("id", ""), "email": user.get("email", ""), "name": user.get("name", "")}
     ref = {"source": "opname", "type": "opname", "session_id": sess["id"], "session_no": sess.get("session_no")}
     from core.negative_stock import stock_meta
@@ -1360,7 +1389,7 @@ async def _apply_approval(db, user: dict, sess: dict, ev: dict, level: str, rows
     # belum dipetakan) sesi tetap 'approved' dengan stok sudah berubah dan tanpa jalan posting ulang
     # ⇒ stok ≠ buku besar. Sekarang jurnal gagal = approve ditolak, stok TIDAK berubah, sesi kembali
     # 'submitted' (bisa disetujui ulang setelah penyebabnya dibereskan).
-    je = await _post_session_je(db, user, sess, valued, count_date) if level == LEVEL_LOKASI else \
+    je = await _post_session_je(db, user, sess, valued, tgl_jurnal or count_date) if level == LEVEL_LOKASI else \
         {"ok": True, "skipped": "hitung rak hanya memperbaiki penempatan"}
     if not je.get("ok"):
         raise HTTPException(400, f"Approve ditolak: jurnal selisih opname gagal — {je.get('error')}. "
@@ -1439,6 +1468,7 @@ async def _apply_approval(db, user: dict, sess: dict, ev: dict, level: str, rows
     await db[SESS].update_one({"id": sess["id"]}, {"$set": {
         "status": "approved", "approved_at": _now(), "approved_by": user.get("id", ""),
         "approved_by_name": user.get("name", ""), "count_date": count_date, "summary": summary,
+        "tanggal_transaksi": tgl_jurnal or count_date,
         "je_id": je.get("je_id"), "je_number": je.get("je_number"),
         "result": {"lines": ev["lines"], "totals": ev["totals"], "writes": writes,
                    "positions": {k: list(v) for k, v in place_changes.items()}, "je": je, "findings": findings}}})

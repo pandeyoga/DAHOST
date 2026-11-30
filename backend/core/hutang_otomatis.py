@@ -68,7 +68,8 @@ async def _tagih(db, receipt_id: str, user: dict) -> dict:
         return {"ok": False, "lewati": "semua baris sudah ditagih"}
     po = await db.rahaza_purchase_orders.find_one({"id": gr["po_id"]}, {"_id": 0}) or {}
 
-    tgl = _tgl(gr.get("received_at")) or today_wib().isoformat()
+    # 30 Nov 2026 (B6a): tagihan bertanggal TERIMA ASLI penerimaan (`tanggal_transaksi`), sama dengan jurnal persediaannya
+    tgl = _tgl(gr.get("tanggal_transaksi")) or _tgl(gr.get("received_at")) or today_wib().isoformat()
     payload = apgr.CreateAPFromGRPayload(
         gr_ids=[receipt_id],
         tax_pct=float(po.get("tax_pct") or 0),

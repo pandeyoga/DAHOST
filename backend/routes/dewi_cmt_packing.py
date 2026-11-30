@@ -43,7 +43,7 @@ from utils.counters import gen_prefixed_number
 from utils.variant_ssot import resolve_variant, ensure_fg_material
 from auth import require_auth, serialize_doc, log_activity
 from core.authz import izin_atau_peran_lama, pesan_centang  # 14 Nov 2026: centang owner = penentu
-from utils.waktu import wib_date_str, wib_day_bounds_utc
+from utils.waktu import wib_day_bounds_utc
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +121,15 @@ def _now(): return datetime.now(timezone.utc).isoformat()
 async def _seq(db, collection: str, prefix: str, field: str = "code") -> str:
     # RC-5 fix: atomic race-safe numbering (was count_documents()+1 -> dup under concurrency)
     return await gen_prefixed_number(db, collection, field, f"{prefix}-", 5)
+
+
+async def _tanggal_terima(db, nilai, business_type=None) -> str:
+    """30 Nov 2026 (B6a): tanggal terima penerimaan CMT = tanggal transaksi asli (`core.tanggal_transaksi`). Jurnal
+    WIP→FG (PO internal, buku DA) dan tagihan jahit (PO maklon → buku CV Sukma) memakai tanggal ini. Kosong = hari ini
+    WIB; bulan ditutup / masa depan ditolak."""
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    ent = "SMU" if str(business_type or "").lower() == "maklon" else "DA"
+    return (await periksa_tanggal_transaksi(db, nilai, entity=ent, sumber="cmt_receipt")).isoformat()
 
 
 async def _recalc_receipt_totals(db, receipt_id: str):
@@ -416,6 +425,9 @@ async def create_receipt(request: Request):
     # FASE G (sesi #18) — nomor penerimaan FG menghormati mode Otomatis/Manual yang
     # disetel System Admin (Penomoran Dokumen). Dulu selalu otomatis, jadi togglenya
     # tidak berpengaruh apa pun untuk dokumen ini.
+    # 30 Nov 2026 (B6a): tanggal terima = tanggal transaksi asli (jurnal WIP→FG + tagihan CMT); diperiksa sebelum nomor terbit
+    tgl = await _tanggal_terima(db, body.get("tanggal_transaksi") or body.get("receipt_date"),
+                                body.get("business_type"))
     from core.doc_number_policy import issue_number
     code = await issue_number(db, "cmt_receipts.receipt_code",
                               requested=(body.get("receipt_code") or ""))
@@ -429,7 +441,7 @@ async def create_receipt(request: Request):
         "po_id": body.get("po_id", ""),
         "po_number": body.get("po_number", ""),
         "business_type": body.get("business_type", "internal"),
-        "receipt_date": body.get("receipt_date", wib_date_str()),
+        "receipt_date": tgl, "tanggal_transaksi": tgl,
         "delivery_note": body.get("delivery_note", ""),
         "notes": body.get("notes", ""),
         "status": ST_QC,
@@ -551,9 +563,14 @@ async def update_receipt(receipt_id: str, request: Request):
         raise HTTPException(400, "Hanya penerimaan yang masih 'Sedang QC' bisa diedit")
     # Phase B: added variance_reason + defect_photos to allowed fields.
     allowed = {k: v for k, v in body.items()
-               if k in ("cmt_name", "wo_number", "wo_id", "receipt_date",
+               if k in ("cmt_name", "wo_number", "wo_id",
                         "delivery_note", "notes", "variance_reason", "defect_photos",
                         "po_id", "po_number")}
+    # 30 Nov 2026 (B6a): tanggal terima = tanggal transaksi asli; satu nilai untuk kedua nama isian, selalu diperiksa
+    if body.get("tanggal_transaksi") or body.get("receipt_date"):
+        tgl = await _tanggal_terima(db, body.get("tanggal_transaksi") or body.get("receipt_date"),
+                                    doc.get("business_type"))
+        allowed.update({"receipt_date": tgl, "tanggal_transaksi": tgl})
     allowed["updated_at"] = _now()
     await db.cmt_receipts.update_one({"id": receipt_id}, {"$set": allowed})
     result = await db.cmt_receipts.find_one({"id": receipt_id}, {"_id": 0})
@@ -1249,6 +1266,16 @@ async def _finish_receipt_locked(receipt_id: str, request: Request):
     # barang "milik klien" di master DA; SKU klien yang sama dengan SKU DA tertempel ke barang DA).
     client_owner = None if is_internal else {
         "id": (po_doc or {}).get("buyer_id") or "", "name": (po_doc or {}).get("customer_name") or ""}
+    # ── 30 Nov 2026 (B6a, owner): TANGGAL TRANSAKSI ASLI penerimaan ─────────────────────────────────
+    # Dulu jurnal WIP→FG bertanggal hari QC selesai sedangkan tagihan CMT bertanggal terima → bisa jatuh di dua bulan.
+    # Sekarang keduanya memakai satu tanggal: isian "Selesaikan QC" → tanggal tersimpan → tanggal terima → hari ini.
+    # Diperiksa (bulan ditutup / masa depan) SEBELUM stok barang jadi masuk.
+    from core.tanggal_transaksi import iso as _iso_tgl
+    tgl_terima = await _tanggal_terima(
+        db, (_body or {}).get("tanggal_transaksi") or _iso_tgl(doc.get("tanggal_transaksi"))
+        or _iso_tgl(doc.get("receipt_date")), "internal" if is_internal else "maklon")
+    await db.cmt_receipts.update_one({"id": receipt_id}, {"$set": {
+        "tanggal_transaksi": tgl_terima, "receipt_date": tgl_terima}})
     ownership_warnings = []
     if client_owner is not None:
         for ln in lines:                      # dibaca buku kuantitas: reject klien tidak ke karantina DA

@@ -599,6 +599,8 @@ async def issue_calc(db, *, shipment: dict, calc: dict, user: dict) -> dict:
         "source": MI_SOURCE_MAKLON if maklon else MI_SOURCE_INTERNAL, "kirim_t9": True,
         "notes": f"Otomatis dari kiriman ke CMT {shipment.get('shipment_number') or ''}",
         "bom_notes": calc.get("warnings") or [],
+        # 30 Nov 2026 (B6a): tanggal transaksi asli kiriman → tanggal jurnal bahan keluar (`post_inventory_issue`)
+        **({"tanggal_transaksi": shipment["tanggal_transaksi"]} if shipment.get("tanggal_transaksi") else {}),
         "created_by": user.get("id"), "created_by_name": user.get("name", ""),
         "created_at": _now(), "updated_at": _now(),
     }

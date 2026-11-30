@@ -279,6 +279,14 @@ class _SkipPosting(Exception):
     """Tagihan bernilai 0 (seluruhnya dibatasi qty produksi) — tidak ada jurnal."""
 
 
+def tanggal_tagihan_cmt(receipt: dict) -> str:
+    """Tanggal tagihan jahit CMT dari satu penerimaan = tanggal transaksi asli penerimaan (30 Nov 2026, B6a) — SAMA
+    dengan tanggal jurnal WIP→FG (`rahaza_posting.post_wip_to_fg_on_cmt_receipt`), jadi keduanya jatuh di bulan yang
+    sama. Penerimaan lama tanpa `tanggal_transaksi` tetap memakai `receipt_date`."""
+    from core.tanggal_transaksi import iso
+    return iso(receipt.get('tanggal_transaksi')) or iso(receipt.get('receipt_date')) or ''
+
+
 async def mature_ap_from_cmt_receipt(db, receipt_id: str, user: dict) -> dict:
     """Phase B: after DA approves a `cmt_receipts`, mature the AP payable to
     the CMT vendor in `dewi_cmt_payments` (Draft status) with:
@@ -460,8 +468,11 @@ async def mature_ap_from_cmt_receipt(db, receipt_id: str, user: dict) -> dict:
         'po_number': receipt.get('po_number', '') or receipt.get('wo_number', ''),
         'wo_id': receipt.get('wo_id', ''),
         'wo_number': receipt.get('wo_number', ''),
-        'period_from': receipt.get('receipt_date', ''),
-        'period_to': receipt.get('receipt_date', ''),
+        # 30 Nov 2026 (B6a): tanggal tagihan = tanggal transaksi asli penerimaan (`period_to` = tanggal jurnal hutang
+        # jahit di `post_cmt_ap_invoice`, juga pasangan antar CV & posisi CMT)
+        'period_from': tanggal_tagihan_cmt(receipt) or receipt.get('receipt_date', ''),
+        'period_to': tanggal_tagihan_cmt(receipt) or receipt.get('receipt_date', ''),
+        **({'tanggal_transaksi': tanggal_tagihan_cmt(receipt)} if tanggal_tagihan_cmt(receipt) else {}),
         'total_pcs': total_pcs,
         'total_rejected': total_rejected,
         'subtotal': subtotal,
