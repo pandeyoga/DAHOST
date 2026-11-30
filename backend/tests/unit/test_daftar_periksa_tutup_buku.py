@@ -52,6 +52,14 @@ def _tanpa_log(monkeypatch):
     monkeypatch.setattr(auth, "log_activity", _log)
 
 
+@pytest.fixture(autouse=True)
+def _simpanan_bersih():
+    """Simpanan sementara fakta (Beranda) dikunci per objek DB — dibersihkan supaya uji tidak saling bocor."""
+    tbf.bersihkan_cache()
+    yield
+    tbf.bersihkan_cache()
+
+
 def _semua_kosong():
     """Fakta server yang belum memakai modul apa pun (aset, akrual, kas kecil, rekonsiliasi, antar CV kosong)."""
     return {
@@ -113,14 +121,51 @@ def test_divisi_belum_menyerahkan_membuat_belum_lengkap():
     assert dp2["target"]["tutup_lewat"] is True
 
 
+def test_divisi_tidak_berlaku_dihitung_beres():
+    """Keputusan review 30 Nov: status ketiga "Tidak berlaku" (mis. Marketing di CV Sukma) = beres."""
+    serah = _semua_diterima()[:3] + [{"divisi": "pengadaan", "status": "tidak_berlaku"},
+                                     {"divisi": "hrd", "status": "tidak_berlaku", "catatan": "HR di CV Dewi Aditya"},
+                                     {"divisi": "kas", "status": "belum"}]
+    dp = tb.susun_daftar(_semua_kosong(), period_code=BULAN, entity="SMU", today=HARI, serah=serah)
+    st = {d["kode"]: (d["status"], d["beres"]) for d in dp["divisi"]}
+    assert st["hrd"] == ("tidak_berlaku", True) and st["marketing"] == ("diterima", True) and st["kas"] == ("belum", False)
+    r = dp["ringkas"]
+    assert (r["divisi_diterima"], r["divisi_tidak_berlaku"], r["divisi_beres"]) == (3, 2, 5)
+    assert dp["kurang"] == ["Bukti divisi Kas"] and dp["lengkap"] is False
+    serah[-1] = {"divisi": "kas", "status": "tidak_berlaku"}
+    assert tb.susun_daftar(_semua_kosong(), period_code=BULAN, entity="SMU", today=HARI, serah=serah)["lengkap"] is True
+
+
+def test_marketplace_hanya_toko_yang_berjualan_wajib_pencairan():
+    f = _semua_kosong()
+    f["marketplace"] = {"berlaku": True, "dipakai": True, "toko": [
+        {"nama": "Toko A", "jumlah": 1, "selisih": 0, "pesanan": True},
+        {"nama": "Toko Sepi", "jumlah": 0, "selisih": 0, "pesanan": False}]}
+    it = _item(tb.susun_daftar(f, period_code=BULAN, entity="DA", today=HARI), "marketplace")
+    assert it["status"] == tb.OK and "tidak ada penjualan" in it["keterangan"] and "Toko Sepi" in it["keterangan"]
+    f["marketplace"]["toko"][0] = {"nama": "Toko A", "jumlah": 0, "selisih": 0, "pesanan": True}
+    it = _item(tb.susun_daftar(f, period_code=BULAN, entity="DA", today=HARI), "marketplace")
+    assert it["status"] == tb.BELUM and "Toko A" in it["keterangan"] and "Toko Sepi" not in it["keterangan"]
+
+
+def test_gaji_sebelum_run_erp_pertama_tidak_ada_data():
+    f = _semua_kosong()
+    f["gaji"] = {"berlaku": True, "dipakai": True, "mulai": "2026-12", "run": []}
+    it = _item(tb.susun_daftar(f, period_code="2026-11", entity="DA", today=date(2026, 12, 2)), "gaji")
+    assert it["status"] == tb.KOSONG and "penggajian ERP belum dipakai" in it["keterangan"]
+    it = _item(tb.susun_daftar(f, period_code="2026-12", entity="DA", today=date(2027, 1, 2)), "gaji")
+    assert it["status"] == tb.BELUM
+
+
 def test_temuan_terbaca_dengan_jumlah_dan_tautan():
     f = _semua_kosong()
     f["jurnal"] = {"jumlah": 3, "per_jenis": {"Faktur pemasok": 2, "Tagihan CMT": 1}}
     f["draf"] = {"jurnal": 2, "pencairan": {"kasbon": 1, "klaim": 0}}
     f["bank"] = {"dipakai": True, "rekening": [{"nama": "BCA DA", "selesai": True}, {"nama": "Mandiri DA", "selesai": False}]}
     f["marketplace"] = {"berlaku": True, "dipakai": True, "toko": [
-        {"nama": "Toko A", "jumlah": 2, "selisih": 0}, {"nama": "Toko B", "jumlah": 0, "selisih": 0},
-        {"nama": "Toko C", "jumlah": 1, "selisih": 1}]}
+        {"nama": "Toko A", "jumlah": 2, "selisih": 0, "pesanan": True},
+        {"nama": "Toko B", "jumlah": 0, "selisih": 0, "pesanan": True},
+        {"nama": "Toko C", "jumlah": 1, "selisih": 1, "pesanan": True}]}
     f["opname"] = {**f["opname"], "dipakai": True}
     f["tagihan"] = {"dipakai": True, "pemasok": 1, "cmt": 2, "nilai": 1_500_000.0}
     f["kasbon"] = {"dipakai": True, "kasbon": ["KSB-1 Budi"], "uang_muka": 1}
@@ -231,9 +276,22 @@ def test_fakta_marketplace_per_toko():
         {"id": "s2", "account_id": "t1", "settlement_date": "2026-10-30", "math_verified": False},
         {"id": "s3", "account_id": "t2", "settlement_date": "2026-09-30", "math_verified": True},
     ]
+    db.marketing_platform_accounts.docs.append(
+        {"id": "t5", "account_name": "Toko Sepi", "platform": "shopee", "status": "active"})
+    # pesanan impor (jam dinding WIB berlabel UTC — core.ukuran_penjualan): t2 berjualan Oktober, t5 hanya pesanan
+    # batal / belum dibayar / bulan lain / input manual → tidak wajib ada pencairan
+    db.marketing_orders.docs = [
+        {"id": "o1", "account_id": "t2", "order_date": "2026-10-12 10:00:00", "status": "completed"},
+        {"id": "o2", "account_id": "t5", "order_date": "2026-10-12 10:00:00", "status": "cancelled"},
+        {"id": "o3", "account_id": "t5", "order_date": "2026-10-13 10:00:00", "status": "new"},
+        {"id": "o4", "account_id": "t5", "order_date": "2026-11-01 08:00:00", "status": "completed"},
+        {"id": "o5", "account_id": "t5", "order_date": "2026-10-14 08:00:00", "status": "completed",
+         "_source_type": "manual_input"},
+    ]
     mp = run(tbf.kumpulkan_fakta(db, BULAN, "DA"))["marketplace"]
     assert mp["berlaku"] and mp["dipakai"]
-    assert sorted((t["nama"], t["jumlah"], t["selisih"]) for t in mp["toko"]) == [("Toko A", 2, 1), ("Toko B", 0, 0)]
+    assert sorted((t["nama"], t["jumlah"], t["selisih"], t["pesanan"]) for t in mp["toko"]) == [
+        ("Toko A", 2, 1, False), ("Toko B", 0, 0, True), ("Toko Sepi", 0, 0, False)]
     assert run(tbf.kumpulkan_fakta(db, BULAN, "SMU"))["marketplace"]["berlaku"] is False
 
 
@@ -256,6 +314,21 @@ def test_fakta_opname_jendela_akhir_bulan():
     op = run(tbf.kumpulkan_fakta(db, BULAN, "DA"))["opname"]
     assert [s["nomor"] for s in op["disetujui"]] == ["OPN-202611-0001"]
     assert [s["nomor"] for s in op["tertunda"]] == ["OPN-202610-0009"]
+
+
+def test_fakta_opname_ikut_tanggal_transaksi():
+    """Dihitung 1 Nov tetapi bertanggal transaksi "per 30 Sep" → milik September, bukan Oktober."""
+    db = _db()
+    db.wh_opname3_sessions.docs = [
+        {"id": "o1", "engine": "k9", "mode": "full", "status": "approved", "count_date": "2026-11-01",
+         "tanggal_transaksi": "2026-09-30", "session_no": "OPN-PER-30SEP"},
+        {"id": "o2", "engine": "k9", "mode": "full", "status": "approved", "count_date": "2026-11-20",
+         "tanggal_transaksi": "2026-10-31", "session_no": "OPN-PER-31OKT"},
+    ]
+    op = run(tbf.kumpulkan_fakta(db, BULAN, "DA"))["opname"]
+    assert [(s["nomor"], s["tanggal"]) for s in op["disetujui"]] == [("OPN-PER-31OKT", "2026-10-31")]
+    sep = run(tbf.kumpulkan_fakta(db, "2026-09", "DA"))["opname"]
+    assert [s["nomor"] for s in sep["disetujui"]] == ["OPN-PER-30SEP"]
 
 
 def test_fakta_tagihan_pemasok_dan_cmt_belum_dijurnal():
@@ -340,6 +413,92 @@ def test_fakta_jurnal_tertunda_disaring_bulan_dan_cv():
     assert j["jumlah"] == 1 and j["per_jenis"] == {"Faktur pemasok": 1}
 
 
+def test_fakta_jurnal_tertunda_tagihan_cmt_ikut_cv_po_dan_tanggal_wib():
+    """Tagihan CMT tidak punya field entity: CV dari PO-nya (maklon → CV Sukma), tanggal = tanggal WIB created_at."""
+    from datetime import datetime, timezone
+    db = _db()
+    db.production_pos.docs = [{"id": "po-mkl", "business_type": "maklon"}, {"id": "po-int", "business_type": "internal"}]
+    db.dewi_maklon_pos.docs = [{"id": "mpo-1"}]
+    db.dewi_cmt_payments.docs = [
+        {"id": "c1", "payment_code": "CMT-1", "status": "draft", "po_id": "po-mkl",
+         "created_at": datetime(2026, 10, 10, 3, 0, tzinfo=timezone.utc)},
+        {"id": "c2", "payment_code": "CMT-2", "status": "draft", "po_id": "po-int",
+         "created_at": datetime(2026, 10, 11, 3, 0, tzinfo=timezone.utc)},
+        {"id": "c3", "payment_code": "CMT-3", "status": "draft", "po_id": "mpo-1",       # hanya di Portal Maklon
+         "created_at": datetime(2026, 10, 12, 3, 0, tzinfo=timezone.utc)},
+        {"id": "c4", "payment_code": "CMT-4", "status": "draft", "po_id": "po-int",      # 31 Okt 20:00 UTC = 1 Nov WIB
+         "created_at": datetime(2026, 10, 31, 20, 0, tzinfo=timezone.utc)},
+    ]
+    db.dewi_cmt_disbursements.docs = [
+        {"id": "d1", "payment_id": "c1", "payment_code": "CMT-1", "payment_date": "2026-10-20", "post_error": "x",
+         "status": "posted", "amount": 5},
+    ]
+    da = run(tbf.kumpulkan_fakta(db, BULAN, "DA"))["jurnal"]
+    smu = run(tbf.kumpulkan_fakta(db, BULAN, "SMU"))["jurnal"]
+    assert da["per_jenis"] == {"Tagihan CMT": 1}, da
+    assert smu["per_jenis"] == {"Tagihan CMT": 2, "Pembayaran CMT": 1}, smu
+    assert run(tbf.kumpulkan_fakta(db, "2026-11", "DA"))["jurnal"]["per_jenis"] == {"Tagihan CMT": 1}
+
+
+def test_fakta_tagihan_cmt_dibaca_dengan_saringan_tanggal():
+    db = _db()
+    kueri = []
+    asli = db.dewi_cmt_payments.find
+
+    def mata(q=None, proj=None):
+        kueri.append(q)
+        return asli(q, proj)
+    db.dewi_cmt_payments.find = mata
+    db.dewi_cmt_payments.docs = [{"id": "c1", "status": "draft", "issue_date": "2026-03-01"}]
+    run(tbf.kumpulkan_fakta(db, BULAN, "DA"))
+    q = next(k for k in kueri if "gl_je_id" in str(k))
+    assert "2026-10" in str(q), q          # tagihan bulan lain tidak dimuat dari basis data
+
+
+def test_fakta_gaji_bulan_pertama_run_erp():
+    db = _db()
+    db.rahaza_payroll_runs.docs = [
+        {"id": "r0", "run_number": "PR-UJI", "period_to": "2026-10-25", "status": "cancelled"},
+        {"id": "r1", "run_number": "PR-DES", "period_from": "2026-11-26", "period_to": "2026-12-25", "status": "draft"},
+    ]
+    g = run(tbf.kumpulkan_fakta(db, "2026-11", "DA"))["gaji"]
+    assert g["mulai"] == "2026-12" and g["run"] == []
+    dp = tb.susun_daftar(run(tbf.kumpulkan_fakta(db, "2026-11", "DA")), period_code="2026-11", entity="DA",
+                         today=date(2026, 12, 2))
+    assert _item(dp, "gaji")["status"] == tb.KOSONG
+
+
+def test_pengingat_beranda_murah_antar_cv_sekali_dan_tersimpan(monkeypatch):
+    from core import intercompany
+    tbf.bersihkan_cache()
+    db = _db()
+    db.rahaza_periods.docs = [{"id": "a", "entity": "DA", "period_code": "2026-10", "status": "open"},
+                              {"id": "b", "entity": "SMU", "period_code": "2026-10", "status": "open"}]
+    panggil = {"antar": 0, "fakta": 0}
+    asli_br, asli_kf = intercompany.balance_report, tbf.kumpulkan_fakta
+
+    async def br(*a, **k):
+        panggil["antar"] += 1
+        return await asli_br(*a, **k)
+
+    async def kf(*a, **k):
+        panggil["fakta"] += 1
+        return await asli_kf(*a, **k)
+    monkeypatch.setattr(intercompany, "balance_report", br)
+    monkeypatch.setattr(tbf, "kumpulkan_fakta", kf)
+    out = run(tbf.pengingat(db, date(2026, 11, 2), "ALL"))
+    assert sorted(x["key"] for x in out) == ["tutup_buku_DA", "tutup_buku_SMU"]
+    assert panggil == {"antar": 1, "fakta": 2}
+    run(tbf.pengingat(db, date(2026, 11, 2), "ALL"))          # Beranda dibuka lagi: dari simpanan sementara
+    assert panggil == {"antar": 1, "fakta": 2}
+    # tanda divisi selalu dibaca segar (bukan dari simpanan)
+    db.finance_tutup_buku_serah.docs = [{"entity": "DA", "period_code": "2026-10", "divisi": k, "status": "diterima"}
+                                        for k, _ in tb.DIVISI]
+    da = [x for x in run(tbf.pengingat(db, date(2026, 11, 2), "ALL")) if x["key"] == "tutup_buku_DA"][0]
+    assert da["count"] == 1 and "siap ditutup" in da["label"]
+    tbf.bersihkan_cache()
+
+
 def test_fakta_antar_cv_kosong_bila_tidak_ada_jurnal():
     f = run(tbf.kumpulkan_fakta(_db(), BULAN, "DA"))
     assert f["antar_cv"]["dipakai"] is False
@@ -404,6 +563,26 @@ def test_api_tanda_ditolak_di_periode_terkunci(api):
     with pytest.raises(HTTPException) as e:
         run(rper.tandai_divisi(BULAN, "gudang", Req({"diterima": True})))
     assert e.value.status_code == 409
+
+
+def test_api_divisi_tidak_berlaku_dicatat_dan_menutup_lengkap(api):
+    rper, db = api
+    hdr = {"X-CV": "SMU"}
+    out = run(rper.tandai_divisi(BULAN, "marketing", Req({"status": "tidak_berlaku", "catatan": "Toko milik DA"},
+                                                           headers=hdr)))
+    assert out["divisi"]["status"] == "tidak_berlaku" and out["divisi"]["diterima"] is False
+    doc = db.finance_tutup_buku_serah.docs[0]
+    assert (doc["entity"], doc["status"], doc["dicatat_oleh_nama"]) == ("SMU", "tidak_berlaku", "Staf Akuntansi")
+    assert doc["riwayat"][-1]["status"] == "tidak_berlaku"
+    for kode in ("gudang", "produksi", "pengadaan", "hrd"):
+        run(rper.tandai_divisi(BULAN, kode, Req({"status": "tidak_berlaku"}, headers=hdr)))
+    run(rper.tandai_divisi(BULAN, "kas", Req({"status": "diterima"}, headers=hdr)))
+    dp = run(rper.daftar_periksa(BULAN, Req(headers=hdr)))
+    assert dp["lengkap"] is True and dp["ringkas"]["divisi_beres"] == 6
+    assert run(rper.close_period(BULAN, Req(headers=hdr)))["daftar_periksa_lengkap"] is True
+    with pytest.raises(HTTPException) as e:
+        run(rper.tandai_divisi(BULAN, "kas", Req({"status": "lupa"}, headers=hdr)))
+    assert e.value.status_code == 400
 
 
 def test_api_tutup_belum_lengkap_wajib_alasan_dan_tercatat(api):

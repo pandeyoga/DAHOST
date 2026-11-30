@@ -5,15 +5,17 @@
  * Accounting mencocokkan rekening koran dan menyelesaikan laporan bulanan. Panel ini menampilkan, per CV per bulan:
  *   • 10 pemeriksaan otomatis (dihitung server saat dibaca — `core/tutup_buku.py`): Beres / Belum beres / Tidak ada data
  *     (modul yang belum pernah dipakai tidak menahan), dengan tautan ke menu tempat memperbaikinya;
- *   • tanda "laporan + bukti diterima" per divisi (dicatat Accounting: siapa & kapan);
+ *   • tanda per divisi: "laporan + bukti diterima" atau "tidak berlaku" (mis. Marketing di CV Sukma) — keduanya dihitung
+ *     beres; dicatat Accounting (siapa & kapan);
  *   • riwayat periode (ditutup / dibuka lagi / dikunci, termasuk alasan bila ditutup dengan daftar belum lengkap).
  * Menutup bulan yang daftarnya belum lengkap tetap boleh, tetapi wajib alasan (`mintaTutup`).
+ * Kedua daftar memakai TabelData: tabel di layar lebar, kartu di HP (tanpa geser samping).
  */
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowRight, ClipboardCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import TabelData from '@/components/ui/tabel-data';
 import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
 import FormPopup, { Isian } from '@/components/ui/form-popup';
@@ -30,6 +32,12 @@ const HASIL = {
   kosong: { label: 'Tidak ada data', tone: 'muted' },
 };
 const AKSI_RIWAYAT = { tutup: 'Ditutup', buka: 'Dibuka lagi', kunci: 'Dikunci final' };
+const SERAH = {
+  diterima: { label: 'Diterima', tone: 'success' },
+  tidak_berlaku: { label: 'Tidak berlaku', tone: 'muted' },
+  belum: { label: 'Belum diterima', tone: 'warning' },
+};
+const statusSerah = (d) => (SERAH[d?.status] ? d.status : (d?.diterima ? 'diterima' : 'belum'));
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const labelBulan = (kode) => { const [y, m] = String(kode || '').split('-'); return `${BULAN[Number(m) - 1] || m} ${y}`; };
 
@@ -37,13 +45,16 @@ const pesanGalat = (e, cadangan) => (e instanceof ApiError && typeof e.detail ==
 
 export const muatDaftarPeriksa = (kode) => apiFetch(`/rahaza/periods/${encodeURIComponent(kode)}/daftar-periksa`);
 
-/** "7 dari 10 pemeriksaan beres · 3 tidak ada data · 4 dari 6 divisi menyerahkan bukti". */
+/** "7 dari 10 pemeriksaan beres · 3 tidak ada data · 5 dari 6 divisi beres (4 diterima, 1 tidak berlaku)". */
 export function ringkasDaftar(dp) {
   const r = dp?.ringkas || {};
+  const beres = r.divisi_beres ?? r.divisi_diterima ?? 0;
+  const tb = r.divisi_tidak_berlaku || 0;
   return [
     `${r.periksa_beres || 0} dari ${r.periksa_total || 0} pemeriksaan beres`,
     r.periksa_kosong ? `${r.periksa_kosong} tidak ada data` : null,
-    `${r.divisi_diterima || 0} dari ${r.divisi_total || 0} divisi menyerahkan bukti`,
+    tb ? `${beres} dari ${r.divisi_total || 0} divisi beres (${r.divisi_diterima || 0} diterima, ${tb} tidak berlaku)`
+      : `${beres} dari ${r.divisi_total || 0} divisi menyerahkan bukti`,
   ].filter(Boolean).join(' · ');
 }
 
@@ -88,85 +99,75 @@ function buka(onNavigate, modul, tab) {
   onNavigate?.(modul);
 }
 
+// Teks panjang dibatasi lebarnya supaya tabel (TabelData: lebar = isi) tidak melebar di layar sedang; di HP baris = kartu.
+const TEKS = 'block whitespace-normal max-w-[26rem] lg:max-w-[44rem]';
+
 function TabelPemeriksaan({ items, onNavigate }) {
-  return (
-    <Table className="min-w-0" data-testid="dp-pemeriksaan">
-      <TableHeader>
-        <TableRow>
-          <TableHead className="hidden w-8 sm:table-cell">No</TableHead>
-          <TableHead>Pemeriksaan</TableHead>
-          <TableHead>Hasil</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((i) => {
-          const h = HASIL[i.status] || HASIL.kosong;
-          const tautan = onNavigate ? (i.tautan || []) : [];
-          return (
-            <TableRow key={i.kode} data-testid={`dp-item-${i.kode}`}>
-              <TableCell className="hidden tabular-nums text-muted-foreground sm:table-cell">{i.no}</TableCell>
-              <TableCell className="min-w-[12rem]">
-                <span className="font-medium text-foreground">{i.judul}</span>
-                <span className="block text-xs text-muted-foreground">{i.keterangan}</span>
-                {i.petunjuk && <span className="block text-xs text-muted-foreground">{i.petunjuk}</span>}
-                {tautan.length > 0 && (
-                  <span className="flex flex-wrap gap-x-3">
-                    {tautan.map((t) => (
-                      <Button key={`${t.modul}-${t.tab || ''}`} variant="link" size="sm" className="h-auto p-0"
-                        onClick={() => buka(onNavigate, t.modul, t.tab)}>
-                        {t.label}<ArrowRight />
-                      </Button>
-                    ))}
-                  </span>
-                )}
-              </TableCell>
-              <TableCell className="whitespace-nowrap align-top">
-                <StatusBadge status={i.status} tone={h.tone} label={h.label} testId={`dp-hasil-${i.kode}`} />
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
-  );
+  const lencana = (i) => {
+    const h = HASIL[i.status] || HASIL.kosong;
+    return <StatusBadge status={i.status} tone={h.tone} label={h.label} testId={`dp-hasil-${i.kode}`} />;
+  };
+  const kolom = [
+    { kunci: 'no', label: 'No', lebar: 'w-8', hp: false,
+      isi: (i) => <span className="tabular-nums text-muted-foreground">{i.no}</span> },
+    { kunci: 'pemeriksaan', label: 'Pemeriksaan', hp: 'judul', isi: (i) => {
+      const tautan = onNavigate ? (i.tautan || []) : [];
+      return (
+        <span className={TEKS}>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-medium text-foreground">{i.judul}</span>
+            <span className="md:hidden">{lencana(i)}</span>
+          </span>
+          <span className="block text-xs font-normal text-muted-foreground">{i.keterangan}</span>
+          {i.petunjuk && <span className="block text-xs font-normal text-muted-foreground">{i.petunjuk}</span>}
+          {tautan.length > 0 && (
+            <span className="flex flex-wrap gap-x-3">
+              {tautan.map((t) => (
+                <Button key={`${t.modul}-${t.tab || ''}`} variant="link" size="sm" className="h-auto p-0"
+                  onClick={() => buka(onNavigate, t.modul, t.tab)}>
+                  {t.label}<ArrowRight />
+                </Button>
+              ))}
+            </span>
+          )}
+        </span>
+      );
+    } },
+    { kunci: 'hasil', label: 'Hasil', hp: false, isi: lencana },
+  ];
+  return <TabelData kolom={kolom} baris={items} kunci={(i) => i.kode} testId="dp-pemeriksaan" />;
 }
 
 function TabelDivisi({ divisi, terkunci, onCatat, onBatal }) {
-  return (
-    <Table className="min-w-0" data-testid="dp-divisi">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Divisi</TableHead>
-          <TableHead>Laporan + bukti</TableHead>
-          <TableHead className="hidden sm:table-cell">Dicatat</TableHead>
-          <TableHead className="hidden md:table-cell">Catatan</TableHead>
-          <TableHead className="text-right"><span className="sr-only">Aksi</span></TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {divisi.map((d) => (
-          <TableRow key={d.kode} data-testid={`dp-divisi-${d.kode}`}>
-            <TableCell className="font-medium whitespace-nowrap">{d.label}</TableCell>
-            <TableCell className="whitespace-nowrap">
-              <StatusBadge status={d.diterima ? 'completed' : 'pending'} tone={d.diterima ? 'success' : 'muted'}
-                label={d.diterima ? 'Diterima' : 'Belum diterima'} />
-            </TableCell>
-            <TableCell className="hidden sm:table-cell text-sm text-muted-foreground whitespace-nowrap">
-              {d.dicatat_pada ? `${formatDateTimeID(d.dicatat_pada)} · ${d.dicatat_oleh_nama || '-'}` : '—'}
-            </TableCell>
-            <TableCell className="hidden md:table-cell text-sm text-muted-foreground">{d.catatan || '—'}</TableCell>
-            <TableCell className="whitespace-nowrap text-right">
-              {!terkunci && (d.diterima ? (
-                <Button size="sm" variant="outline" onClick={() => onBatal(d)} data-testid={`dp-batal-${d.kode}`}>Batalkan tanda</Button>
-              ) : (
-                <Button size="sm" variant="outline" onClick={() => onCatat(d)} data-testid={`dp-catat-${d.kode}`}>Catat diterima</Button>
-              ))}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
+  const lencana = (d) => {
+    const st = SERAH[statusSerah(d)];
+    return <StatusBadge status={statusSerah(d)} tone={st.tone} label={st.label} />;
+  };
+  const kosongLebar = <span className="hidden md:inline">—</span>;
+  const kolom = [
+    { kunci: 'divisi', label: 'Divisi', hp: 'judul', isi: (d) => (
+      <span className="flex flex-wrap items-center gap-2">
+        <span className="whitespace-nowrap font-medium">{d.label}</span>
+        <span className="md:hidden">{lencana(d)}</span>
+      </span>
+    ) },
+    { kunci: 'status', label: 'Laporan + bukti', hp: false, isi: lencana },
+    { kunci: 'dicatat', label: 'Dicatat', hp: 'keterangan', isi: (d) => (d.dicatat_pada
+      ? <span className="whitespace-nowrap text-muted-foreground">{formatDateTimeID(d.dicatat_pada)} · {d.dicatat_oleh_nama || '-'}</span>
+      : kosongLebar) },
+    { kunci: 'catatan', label: 'Catatan', hp: 'keterangan', isi: (d) => (d.catatan
+      ? <span className="block max-w-[20rem] whitespace-normal text-muted-foreground">{d.catatan}</span> : kosongLebar) },
+    { kunci: 'aksi', label: <span className="sr-only">Aksi</span>, hp: 'aksi', rata: 'kanan', isi: (d) => (terkunci ? null
+      : statusSerah(d) === 'belum' ? (
+        <span className="inline-flex flex-wrap justify-end gap-2">
+          <Button size="sm" variant="outline" onClick={() => onCatat(d, 'diterima')} data-testid={`dp-catat-${d.kode}`}>Catat diterima</Button>
+          <Button size="sm" variant="outline" onClick={() => onCatat(d, 'tidak_berlaku')} data-testid={`dp-tb-${d.kode}`}>Tidak berlaku</Button>
+        </span>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => onBatal(d)} data-testid={`dp-batal-${d.kode}`}>Batalkan tanda</Button>
+      )) },
+  ];
+  return <TabelData kolom={kolom} baris={divisi} kunci={(d) => d.kode} testId="dp-divisi" />;
 }
 
 export default function DaftarPeriksaPanel({ periodCode, onNavigate, versi = 0 }) {
@@ -197,17 +198,18 @@ export default function DaftarPeriksaPanel({ periodCode, onNavigate, versi = 0 }
   }, [periodCode, cv]);
   useEffect(() => { muat(); }, [muat, versi]);
 
-  const simpanTanda = async (d, diterima, isi = '') => {
+  const simpanTanda = async (d, status, isi = '') => {
     await apiFetch(`/rahaza/periods/${encodeURIComponent(periodCode)}/daftar-periksa/divisi/${encodeURIComponent(d.kode)}`,
-      { method: 'PUT', body: { diterima, catatan: isi } });
+      { method: 'PUT', body: { status, catatan: isi } });
     await muat();
   };
   const catat = async () => {
     setMenyimpan(true);
     setGalatTanda('');
     try {
-      await simpanTanda(tanda, true, catatan.trim());
-      toast.success(`Laporan + bukti ${tanda.label} tercatat diterima`);
+      await simpanTanda(tanda.divisi, tanda.status, catatan.trim());
+      toast.success(tanda.status === 'diterima' ? `Laporan + bukti ${tanda.divisi.label} tercatat diterima`
+        : `${tanda.divisi.label} tercatat tidak berlaku bulan ini`);
       setTanda(null);
     } catch (e) {
       setGalatTanda(pesanGalat(e, 'Gagal menyimpan tanda.'));
@@ -217,9 +219,9 @@ export default function DaftarPeriksaPanel({ periodCode, onNavigate, versi = 0 }
   };
   const batal = async (d) => {
     if (!(await confirmDialog({ title: `Batalkan tanda ${d.label}?`, confirmLabel: 'Batalkan tanda', danger: true,
-      body: 'Divisi ini kembali tercatat belum menyerahkan bukti. Perubahannya tetap tercatat di riwayat.' }))) return;
+      body: 'Divisi ini kembali tercatat belum beres. Perubahannya tetap tercatat di riwayat.' }))) return;
     try {
-      await simpanTanda(d, false);
+      await simpanTanda(d, 'belum');
       toast.success(`Tanda ${d.label} dibatalkan`);
     } catch (e) {
       toast.error(pesanGalat(e, 'Gagal membatalkan tanda.'));
@@ -253,14 +255,14 @@ export default function DaftarPeriksaPanel({ periodCode, onNavigate, versi = 0 }
             <Notice tone={t.tutup_lewat ? 'danger' : 'warning'} testId="dp-terlambat">
               {t.tutup_lewat
                 ? `Target tutup ${formatDateID(t.tutup)} sudah lewat dan periode ini belum ditutup.`
-                : `Target serah bukti divisi ${formatDateID(t.serah_divisi)} sudah lewat; ${dp.ringkas.divisi_total - dp.ringkas.divisi_diterima} divisi belum menyerahkan.`}
+                : `Target serah bukti divisi ${formatDateID(t.serah_divisi)} sudah lewat; ${dp.ringkas.divisi_total - (dp.ringkas.divisi_beres ?? dp.ringkas.divisi_diterima)} divisi belum menyerahkan.`}
             </Notice>
           )}
           <p className="text-sm font-semibold text-foreground">Pemeriksaan otomatis</p>
           <TabelPemeriksaan items={dp.items || []} onNavigate={onNavigate} />
           <p className="text-sm font-semibold text-foreground">Laporan & bukti divisi</p>
           <TabelDivisi divisi={dp.divisi || []} terkunci={dp.status_periode === 'locked'}
-            onCatat={(d) => { setCatatan(''); setGalatTanda(''); setTanda(d); }} onBatal={batal} />
+            onCatat={(d, status) => { setCatatan(''); setGalatTanda(''); setTanda({ divisi: d, status }); }} onBatal={batal} />
           {riwayat.length > 0 && (
             <div data-testid="dp-riwayat">
               <p className="text-sm font-semibold text-foreground">Riwayat periode</p>
@@ -271,12 +273,19 @@ export default function DaftarPeriksaPanel({ periodCode, onNavigate, versi = 0 }
           )}
         </>
       )}
-      <FormPopup open={!!tanda} onClose={() => setTanda(null)} judul={`Laporan + bukti ${tanda?.label || ''} diterima`}
-        keterangan="Dicatat atas nama Anda beserta tanggal dan jamnya." onSimpan={catat} labelSimpan="Catat diterima"
-        menyimpan={menyimpan} galat={galatTanda} testId="dp-tanda-popup">
-        <Isian label="Catatan" htmlFor="dp-catatan" petunjuk="Boleh kosong — mis. apa saja yang diterima.">
+      <FormPopup open={!!tanda} onClose={() => setTanda(null)} testId="dp-tanda-popup"
+        judul={tanda?.status === 'tidak_berlaku' ? `${tanda?.divisi?.label || ''} tidak berlaku bulan ini`
+          : `Laporan + bukti ${tanda?.divisi?.label || ''} diterima`}
+        keterangan={tanda?.status === 'tidak_berlaku'
+          ? 'Divisi ini tidak punya laporan untuk CV ini bulan ini. Dicatat atas nama Anda beserta tanggal dan jamnya.'
+          : 'Dicatat atas nama Anda beserta tanggal dan jamnya.'}
+        onSimpan={catat} labelSimpan={tanda?.status === 'tidak_berlaku' ? 'Catat tidak berlaku' : 'Catat diterima'}
+        menyimpan={menyimpan} galat={galatTanda}>
+        <Isian label="Catatan" htmlFor="dp-catatan"
+          petunjuk={tanda?.status === 'tidak_berlaku' ? 'Boleh kosong — mis. alasannya.' : 'Boleh kosong — mis. apa saja yang diterima.'}>
           <Textarea id="dp-catatan" rows={3} value={catatan} onChange={(e) => setCatatan(e.target.value)}
-            placeholder="mis. laporan stok + foto opname" data-testid="dp-catatan" />
+            placeholder={tanda?.status === 'tidak_berlaku' ? 'mis. toko marketplace milik CV Dewi Aditya' : 'mis. laporan stok + foto opname'}
+            data-testid="dp-catatan" />
         </Isian>
       </FormPopup>
     </DetailPanel>

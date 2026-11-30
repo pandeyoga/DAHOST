@@ -198,20 +198,25 @@ async def tandai_divisi(period_code: str, divisi: str, request: Request):
         raise HTTPException(404, "Periode tidak ditemukan.")
     if per.get("status") == "locked":
         raise HTTPException(409, "Periode ini sudah dikunci final — daftar periksanya tidak bisa diubah lagi.")
-    diterima = bool(body.get("diterima"))
+    # 30 Nov 2026 (review): tiga status — diterima · tidak_berlaku (mis. Marketing di CV Sukma) · belum (batal tanda).
+    # Pemanggil lama mengirim `diterima` (bool).
+    status = body.get("status") if "status" in body else (tb.DITERIMA if body.get("diterima") else tb.BELUM_SERAH)
+    if status not in tb.STATUS_SERAH:
+        raise HTTPException(400, "Status tanda tidak dikenal. Pilih: diterima, tidak berlaku, atau belum.")
     catatan = str(body.get("catatan") or "").strip()[:500]
     now = _now()
     kunci = {"entity": ent, "period_code": period_code, "divisi": divisi}
     await db.finance_tutup_buku_serah.update_one(kunci, {
-        "$set": {"diterima": diterima, "catatan": catatan, "dicatat_oleh": user.get("id"),
+        "$set": {"status": status, "diterima": status == tb.DITERIMA, "catatan": catatan, "dicatat_oleh": user.get("id"),
                  "dicatat_oleh_nama": user.get("name", ""), "dicatat_pada": now},
         "$setOnInsert": {"id": str(uuid.uuid4()), "dibuat_pada": now},
-        "$push": {"riwayat": {"diterima": diterima, "catatan": catatan, "oleh": user.get("id"),
-                              "oleh_nama": user.get("name", ""), "pada": now}},
+        "$push": {"riwayat": {"status": status, "diterima": status == tb.DITERIMA, "catatan": catatan,
+                              "oleh": user.get("id"), "oleh_nama": user.get("name", ""), "pada": now}},
     }, upsert=True)
     label = tb.LABEL_DIVISI[divisi]
+    teks = {tb.DITERIMA: "diterima", tb.TIDAK_BERLAKU: "tidak berlaku", tb.BELUM_SERAH: "tanda dibatalkan"}[status]
     await log_activity(user["id"], user.get("name", ""), "tutup_buku_serah_bukti", "periods",
-                       f"{ent} {period_code} {label}: {'diterima' if diterima else 'tanda dibatalkan'}")
+                       f"{ent} {period_code} {label}: {teks}")
     doc = await db.finance_tutup_buku_serah.find_one(kunci, {"_id": 0, "riwayat": 0})
     return serialize_doc({"ok": True, "divisi": {**(doc or {}), "kode": divisi, "label": label}})
 
@@ -240,7 +245,7 @@ async def close_period(period_code: str, request: Request):
         r = dp["ringkas"]
         raise HTTPException(400, (
             f"Daftar periksa {tb.label_bulan(period_code)} belum lengkap ({r['periksa_belum']} pemeriksaan belum beres, "
-            f"{r['divisi_total'] - r['divisi_diterima']} divisi belum menyerahkan bukti). Tulis alasan menutup periode "
+            f"{r['divisi_total'] - r['divisi_beres']} divisi belum menyerahkan bukti). Tulis alasan menutup periode "
             "ini (paling sedikit 5 huruf)."))
     # check draft journals in this period: warn but allow
     drafts = await db.rahaza_journal_entries.count_documents({"date": {"$regex": f"^{period_code}"}, "status": "draft",

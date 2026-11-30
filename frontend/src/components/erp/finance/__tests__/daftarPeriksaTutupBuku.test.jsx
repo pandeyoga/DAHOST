@@ -43,9 +43,13 @@ const DAFTAR = {
   divisi: [
     { kode: 'marketing', label: 'Marketing', diterima: true, catatan: 'Rekap toko', dicatat_oleh_nama: 'Staf Akuntansi',
       dicatat_pada: '2026-11-01T02:00:00Z' },
-    { kode: 'kas', label: 'Kas', diterima: false, catatan: '', dicatat_oleh_nama: '', dicatat_pada: null },
+    { kode: 'hrd', label: 'HRD', status: 'tidak_berlaku', diterima: false, tidak_berlaku: true, beres: true,
+      catatan: 'HR di CV Dewi Aditya', dicatat_oleh_nama: 'Staf Akuntansi', dicatat_pada: '2026-11-01T03:00:00Z' },
+    { kode: 'kas', label: 'Kas', status: 'belum', diterima: false, beres: false, catatan: '', dicatat_oleh_nama: '',
+      dicatat_pada: null },
   ],
-  ringkas: { periksa_total: 10, periksa_beres: 1, periksa_belum: 1, periksa_kosong: 8, divisi_total: 6, divisi_diterima: 1 },
+  ringkas: { periksa_total: 10, periksa_beres: 1, periksa_belum: 1, periksa_kosong: 8, divisi_total: 6, divisi_diterima: 1,
+    divisi_tidak_berlaku: 1, divisi_beres: 2 },
   lengkap: false, kurang: ['Semua dokumen masuk jurnal', 'Bukti divisi Kas'],
   riwayat: [{ aksi: 'tutup', pada: '2026-11-03T03:00:00Z', oleh_nama: 'Staf Akuntansi', lengkap: false,
     belum: ['Bukti divisi Kas'], alasan: 'Bukti Kas menyusul' },
@@ -63,7 +67,7 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ''; });
 
 test('ringkasan dan riwayat terbaca kalimat staf', () => {
-  expect(ringkasDaftar(DAFTAR)).toBe('1 dari 10 pemeriksaan beres · 8 tidak ada data · 1 dari 6 divisi menyerahkan bukti');
+  expect(ringkasDaftar(DAFTAR)).toBe('1 dari 10 pemeriksaan beres · 8 tidak ada data · 2 dari 6 divisi beres (1 diterima, 1 tidak berlaku)');
   const t = teksRiwayat(DAFTAR.riwayat[0]);
   expect(t).toContain('Ditutup');
   expect(t).toContain('daftar periksa belum lengkap (Bukti divisi Kas). Alasan: Bukti Kas menyusul');
@@ -107,15 +111,21 @@ test('panel menampilkan pemeriksaan, tanda divisi, riwayat; Catat diterima menyi
   expect(q('dp-status').textContent).toBe('Belum lengkap');
   expect(q('dp-hasil-jurnal').textContent).toBe('Belum beres');
   expect(q('dp-hasil-bank').textContent).toBe('Tidak ada data');
-  expect(q('dp-terlambat').textContent).toContain('5 divisi belum menyerahkan');
+  expect(q('dp-terlambat').textContent).toContain('4 divisi belum menyerahkan');
+  // HP: baris menjadi kartu (TabelData) — tanpa geser samping
+  expect(q('dp-pemeriksaan-kartu')).not.toBeNull();
+  expect(q('dp-divisi-kartu')).not.toBeNull();
+  expect(q('dp-divisi').textContent).toContain('Tidak berlaku');
   expect(q('dp-riwayat').textContent).toContain('Alasan: Bukti Kas menyusul');
 
-  const tautan = [...q('dp-item-jurnal').querySelectorAll('button')].find((b) => b.textContent.includes('Belum masuk jurnal'));
+  const tautan = [...q('dp-pemeriksaan').querySelectorAll('button')].find((b) => b.textContent.includes('Belum masuk jurnal'));
   await act(async () => { tautan.click(); });
   expect(onNavigate).toHaveBeenCalledWith('fin-journal-hub');
   expect(sessionStorage.getItem('hub_tab_fin-journal-hub')).toBe('tertunda');
 
   expect(q('dp-batal-marketing')).not.toBeNull();
+  expect(q('dp-batal-hrd')).not.toBeNull();
+  expect(q('dp-tb-marketing')).toBeNull();
   await act(async () => { q('dp-catat-kas').click(); });
   await tunggu(() => q('dp-catatan'));
   const isian = q('dp-catatan');
@@ -128,5 +138,19 @@ test('panel menampilkan pemeriksaan, tanda divisi, riwayat; Catat diterima menyi
   await tunggu(() => apiFetch.mock.calls.some(([, o]) => o?.method === 'PUT'));
   const [url, opts] = apiFetch.mock.calls.find(([, o]) => o?.method === 'PUT');
   expect(url).toBe('/rahaza/periods/2026-10/daftar-periksa/divisi/kas');
-  expect(opts.body).toEqual({ diterima: true, catatan: 'Rekap kas harian + nota' });
+  expect(opts.body).toEqual({ status: 'diterima', catatan: 'Rekap kas harian + nota' });
+});
+
+test('Tidak berlaku dicatat dengan status ketiga', async () => {
+  apiFetch.mockImplementation(async (url, opts) => (opts?.method === 'PUT' ? { ok: true } : DAFTAR));
+  await act(async () => { root.render(<DaftarPeriksaPanel periodCode="2026-10" />); });
+  await tunggu(() => q('dp-tb-kas'));
+  await act(async () => { q('dp-tb-kas').click(); });
+  await tunggu(() => q('dp-tanda-popup'));
+  expect(q('dp-tanda-popup').textContent).toContain('Kas tidak berlaku bulan ini');
+  await act(async () => { q('dp-tanda-popup-simpan').click(); });
+  await tunggu(() => apiFetch.mock.calls.some(([, o]) => o?.method === 'PUT'));
+  const [url, opts] = apiFetch.mock.calls.find(([, o]) => o?.method === 'PUT');
+  expect(url).toBe('/rahaza/periods/2026-10/daftar-periksa/divisi/kas');
+  expect(opts.body).toEqual({ status: 'tidak_berlaku', catatan: '' });
 });

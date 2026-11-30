@@ -9,7 +9,8 @@ supaya setiap kalimat dan status bisa diuji. Tiga status per pemeriksaan:
   * ``ok``     — beres;
   * ``belum``  — ada yang harus dibereskan (jumlah + tautan ke menu tempat memperbaikinya);
   * ``kosong`` — modul sumbernya belum pernah dipakai / tidak berlaku untuk CV ini → "tidak ada data", TIDAK menahan.
-Daftar lengkap = tidak ada pemeriksaan ``belum`` dan keenam divisi sudah ditandai "laporan + bukti diterima".
+Daftar lengkap = tidak ada pemeriksaan ``belum`` dan keenam divisi sudah ditandai "laporan + bukti diterima" atau
+"tidak berlaku" (review 30 Nov: mis. Marketing/Gudang/HRD di CV Sukma).
 Menutup bulan yang belum lengkap tetap boleh, tetapi wajib alasan (`routes.rahaza_periods.close_period`).
 """
 from __future__ import annotations
@@ -29,6 +30,19 @@ DIVISI: tuple[tuple[str, str], ...] = (
     ("pengadaan", "Pengadaan"), ("hrd", "HRD"), ("kas", "Kas"),
 )
 LABEL_DIVISI = dict(DIVISI)
+# Status tanda per (CV, bulan, divisi). "Tidak berlaku" (review 30 Nov: mis. Marketing/Gudang/HRD di CV Sukma) dihitung
+# beres sama seperti "diterima"; keduanya dicatat siapa & kapan.
+DITERIMA, TIDAK_BERLAKU, BELUM_SERAH = "diterima", "tidak_berlaku", "belum"
+STATUS_SERAH = (DITERIMA, TIDAK_BERLAKU, BELUM_SERAH)
+
+
+def status_serah(tanda: Optional[dict]) -> str:
+    """Status tanda divisi; dokumen lama hanya punya `diterima` (bool)."""
+    t = tanda or {}
+    st = t.get("status")
+    if st in STATUS_SERAH:
+        return st
+    return DITERIMA if t.get("diterima") else BELUM_SERAH
 
 PEMERIKSAAN: tuple[tuple[str, str], ...] = (
     ("jurnal", "Semua dokumen masuk jurnal"),
@@ -165,12 +179,19 @@ def _marketplace(f, ctx):
     toko = f.get("toko") or []
     if not toko or not f.get("dipakai"):
         return KOSONG, "Tidak ada data toko atau pencairan marketplace.", None, [], None
-    kosong = [t.get("nama") for t in toko if not t.get("jumlah")]
+    # Review 30 Nov: pencairan hanya WAJIB untuk toko yang punya pesanan impor (dihitung omzet) di bulan ini (WIB).
+    jual = [t for t in toko if t.get("pesanan")]
+    sepi = [t.get("nama") for t in toko if not t.get("pesanan") and not t.get("jumlah")]
+    kosong = [t.get("nama") for t in jual if not t.get("jumlah")]
     selisih = sum(int(t.get("selisih") or 0) for t in toko)
+    tambahan = f" {len(sepi)} toko tidak ada penjualan: {_gabung(sepi)}." if sepi else ""
     if not kosong and not selisih:
-        return OK, f"Pencairan semua {len(toko)} toko tercatat untuk {ctx['bulan']}.", 0, [], None
-    bagian = ([f"{len(kosong)} toko belum ada pencairan bulan ini: {_gabung(kosong)}"] if kosong else []) + \
-             ([f"{selisih} pencairan masih ada selisih hitungan"] if selisih else [])
+        if not jual:
+            return OK, f"Tidak ada penjualan toko marketplace di {ctx['bulan']}.{tambahan}", 0, [], None
+        return (OK, f"Pencairan {len(jual)} toko yang berjualan tercatat untuk {ctx['bulan']}.{tambahan}", 0, [],
+                None)
+    bagian = ([f"{len(kosong)} toko berjualan tetapi belum ada pencairan bulan ini: {_gabung(kosong)}"] if kosong
+              else []) + ([f"{selisih} pencairan masih ada selisih hitungan"] if selisih else [])
     return (BELUM, " · ".join(bagian) + ".", len(kosong) + selisih,
             [_t("Dana dilepas", "fin-marketplace-settlement", "settlements")], None)
 
@@ -220,6 +241,10 @@ def _gaji(f, ctx):
         return KOSONG, f"Gaji karyawan dibukukan di {_CV_DA} — tidak berlaku untuk CV ini.", None, [], None
     if not f.get("dipakai"):
         return KOSONG, "Penggajian belum pernah dipakai — belum ada data untuk diperiksa.", None, [], None
+    mulai = f.get("mulai")
+    if mulai and ctx["period_code"] < mulai:   # review 30 Nov: gaji sebelum run ERP pertama dicatat lewat jurnal manual
+        return (KOSONG, f"Tidak ada data — penggajian ERP belum dipakai untuk bulan ini (run pertama: gaji "
+                        f"{label_bulan(mulai)}).", None, [], None)
     runs = f.get("run") or []
     petunjuk = "Diselesaikan di Portal SDM › Penggajian (Dicek Accounting, Final oleh pemilik)."
     if not runs:
@@ -276,7 +301,8 @@ def _nilai(kode: str, f: Optional[dict], ctx: dict) -> tuple:
 def susun_daftar(fakta: dict, *, period_code: str, entity: str, today: date, serah: Iterable[dict] = (),
                  periode: Optional[dict] = None) -> dict:
     """Daftar periksa satu (CV, bulan) dari fakta + tanda serah bukti divisi + dokumen periode."""
-    ctx = {"bulan": label_bulan(period_code), "bulan_lalu": label_bulan(geser_bulan(period_code, -1))}
+    ctx = {"bulan": label_bulan(period_code), "bulan_lalu": label_bulan(geser_bulan(period_code, -1)),
+           "period_code": period_code}
     items = []
     for no, (kode, judul) in enumerate(PEMERIKSAAN, start=1):
         status, ket, jumlah, tautan, petunjuk = _nilai(kode, (fakta or {}).get(kode), ctx)
@@ -286,25 +312,29 @@ def susun_daftar(fakta: dict, *, period_code: str, entity: str, today: date, ser
     divisi = []
     for kode, label in DIVISI:
         s = tanda.get(kode) or {}
-        divisi.append({"kode": kode, "label": label, "diterima": bool(s.get("diterima")),
+        st = status_serah(s)
+        divisi.append({"kode": kode, "label": label, "status": st, "diterima": st == DITERIMA,
+                       "tidak_berlaku": st == TIDAK_BERLAKU, "beres": st != BELUM_SERAH,
                        "catatan": s.get("catatan") or "", "dicatat_oleh_nama": s.get("dicatat_oleh_nama") or "",
                        "dicatat_pada": s.get("dicatat_pada")})
     n_belum = sum(1 for i in items if i["status"] == BELUM)
     n_terima = sum(1 for d in divisi if d["diterima"])
+    n_beres = sum(1 for d in divisi if d["beres"])
     kurang = [i["judul"] for i in items if i["status"] == BELUM] + \
-             [f"Bukti divisi {d['label']}" for d in divisi if not d["diterima"]]
+             [f"Bukti divisi {d['label']}" for d in divisi if not d["beres"]]
     target = tanggal_target(period_code)
     status_periode = (periode or {}).get("status")
     hari = today.isoformat()
     return {
         "period_code": period_code, "label": ctx["bulan"], "entity": entity, "entity_label": entity_short(entity),
         "status_periode": status_periode,
-        "target": {**target, "serah_lewat": hari > target["serah_divisi"] and n_terima < len(divisi),
+        "target": {**target, "serah_lewat": hari > target["serah_divisi"] and n_beres < len(divisi),
                    "tutup_lewat": hari > target["tutup"] and status_periode not in ("closed", "locked")},
         "items": items, "divisi": divisi,
         "ringkas": {"periksa_total": len(items), "periksa_beres": sum(1 for i in items if i["status"] == OK),
                     "periksa_belum": n_belum, "periksa_kosong": sum(1 for i in items if i["status"] == KOSONG),
-                    "divisi_total": len(divisi), "divisi_diterima": n_terima},
+                    "divisi_total": len(divisi), "divisi_diterima": n_terima, "divisi_tidak_berlaku": n_beres - n_terima,
+                    "divisi_beres": n_beres},
         "lengkap": not kurang, "kurang": kurang,
         "riwayat": list((periode or {}).get("history") or []),
     }

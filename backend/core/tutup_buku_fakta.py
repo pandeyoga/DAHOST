@@ -6,28 +6,39 @@ dianggap beres) dan pemeriksaan lain tetap jalan. Dihitung saat dibaca; tidak ad
 bukti divisi (`finance_tutup_buku_serah`, ditulis `routes.rahaza_periods.tandai_divisi`).
 
 Sumber per pemeriksaan:
-  jurnal      core.jurnal_tertunda.daftar (daftar "Belum masuk jurnal") — baris bertanggal bulan ini, CV ini
+  jurnal      jenis & saringan daftar "Belum masuk jurnal" (core.jurnal_tertunda.SUMBER) — dokumen bertanggal (WIB)
+              bulan ini milik CV ini; tagihan/pembayaran CMT tanpa field entity → CV dari PO-nya (entity_of_po_id,
+              aturan yang sama dengan dewi_maklon_finance.cmt_bill_entity)
   draf        rahaza_journal_entries status draft bulan ini; pencairan disetujui belum dibayar sampai akhir bulan:
               dewi_kasbon_requests hr_approved · rahaza_expense_claims approved · employee_travel_settlements approved
   bank        rahaza_cash_accounts (bank aktif CV ini) ↔ bank_recon_sessions {period, status approved}
-  marketplace marketing_platform_accounts aktif ↔ marketing_settlements.settlement_date bulan ini (hanya CV DA)
-  opname      wh_opname3_sessions mesin k9 (bukan stok awal), tanggal hitung tgl 25 … tgl 5 bulan berikutnya (CV DA)
+  marketplace marketing_platform_accounts aktif ↔ marketing_settlements.settlement_date bulan ini; pencairan hanya wajib
+              untuk toko yang punya pesanan impor (marketing_orders dihitung omzet, tanggal WIB) bulan ini (CV DA)
+  opname      wh_opname3_sessions mesin k9 (bukan stok awal), tanggal transaksi (cadangan: tanggal hitung)
+              tgl 25 … tgl 5 bulan berikutnya (CV DA)
   tagihan     rahaza_ap_invoices.issue_date & dewi_cmt_payments (tanggal tagihan) bulan ini tanpa gl_je_id
   kasbon      dewi_kasbon_requests aktif bersisa yang bulan potong terakhirnya ≤ bulan ini;
               rahaza_petty_cash_txns uang muka terbuka dengan batas nota ≤ akhir bulan
-  gaji        rahaza_payroll_runs yang bulan gajinya (bulan period_to) = bulan ini, selain batal (CV DA)
+  gaji        rahaza_payroll_runs yang bulan gajinya (bulan period_to) = bulan ini, selain batal (CV DA); bulan sebelum
+              run ERP pertama = tidak ada data
   penyusutan  rahaza_depr_schedules bulan ini belum diposting (aset aktif CV ini); rahaza_accruals draf bulan ini,
               akrual bulan lalu yang belum dibalik, templat berulang tanpa akrual bulan ini
-  antar_cv    core.intercompany.balance_report per akhir bulan
+  antar_cv    core.intercompany.balance_report per akhir bulan (sama untuk kedua CV → dihitung sekali)
+
+Beranda Keuangan (`pengingat`) memakai simpanan sementara fakta otomatis per (CV, bulan) selama CACHE_DETIK; status
+periode dan tanda divisi selalu dibaca segar. Layar Tutup buku dan tombol Tutup selalu menghitung ulang (dan
+menyegarkan simpanan itu).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from core import tutup_buku as tb
-from core.entities import ALL, DA, SMU, entity_for_business_type, entity_match, entity_of_doc, matches_entity
+from core.entities import ALL, DA, SMU, entity_match, entity_of_doc, entity_of_po_id, matches_entity
 from core.platform_balance import SETTLEMENTS
 from utils.waktu import wib_date_of
 
@@ -56,13 +67,55 @@ def _tanggal(d: dict, fields: tuple) -> str:
     return ""
 
 
+async def _cv_po(db, po_ids) -> dict:
+    """{po_id: CV} — PO maklon (production_pos.business_type / hanya di dewi_maklon_pos) → CV Sukma, lain → DA."""
+    return {pid: await entity_of_po_id(db, pid) for pid in sorted({p for p in po_ids if p})}
+
+
+def _cv_tagihan_cmt(bill: Optional[dict], cv_po: dict) -> str:
+    """= routes.dewi_maklon_finance.cmt_bill_entity (field entity → CV PO → DA), tanpa satu kueri per tagihan."""
+    b = bill or {}
+    if b.get("entity") in (DA, SMU):
+        return b["entity"]
+    return cv_po.get(b.get("po_id")) or DA
+
+
 # ── 1. dokumen belum masuk jurnal ─────────────────────────────────────────────────────────────────────────────────
+# Field tanggal yang dibaca `Sumber.tanggal` daftar Belum masuk jurnal. Nilainya diubah ke tanggal WIB dulu
+# (wib_date_of) — dulu `created_at` UTC terpotong 10 huruf → kejadian 00:00–06:59 WIB jatuh ke hari/bulan sebelumnya.
+_TANGGAL_TERTUNDA = ("timestamp", "created_at", "issue_date", "invoice_date", "date", "payment_date",
+                     "disbursement_date", "sale_date", "return_date", "dn_date", "period_to")
+_PROYEKSI_TERTUNDA = {"_id": 0, "id": 1, "entity": 1, "po_id": 1, "payment_id": 1, **{f: 1 for f in _TANGGAL_TERTUNDA}}
+
+
 async def _jurnal(db, period: str, ent: str) -> dict:
     from core import jurnal_tertunda as jt
+    nama_koleksi = set(await db.list_collection_names())
+    baris = []
+    for s in jt.SUMBER:      # jenis + saringan yang SAMA dengan daftar Belum masuk jurnal; hanya field yang perlu
+        if s.koleksi not in nama_koleksi:
+            continue
+        for d in await db[s.koleksi].find(s.filter, _PROYEKSI_TERTUNDA).to_list(jt.BATAS):
+            wib = {k: (wib_date_of(v) if k in _TANGGAL_TERTUNDA else v) for k, v in d.items()}
+            if str(s.tanggal(wib) or "")[:7] == period:
+                baris.append((s, d))
+    # Tagihan & pembayaran CMT tidak menyimpan CV: CV dari tagihan → PO-nya.
+    bill_ids = {d.get("payment_id") for s, d in baris if s.kode == "bayar-cmt"}
+    bills = {b.get("id"): b for b in await db.dewi_cmt_payments.find(
+        {"id": {"$in": sorted(x for x in bill_ids if x)}}, {"_id": 0, "id": 1, "entity": 1, "po_id": 1}
+    ).to_list(len(bill_ids) + 1)} if bill_ids else {}
+    cv_po = await _cv_po(db, [d.get("po_id") for s, d in baris if s.kode == "tagihan-cmt"] +
+                         [b.get("po_id") for b in bills.values()])
     per: dict = {}
-    for r in (await jt.daftar(db)).get("data") or []:
-        if str(r.get("tanggal") or "")[:7] == period and matches_entity(r.get("cv"), ent):
-            per[r["label"]] = per.get(r["label"], 0) + 1
+    for s, d in baris:
+        if s.kode == "tagihan-cmt":
+            cv = _cv_tagihan_cmt(d, cv_po)
+        elif s.kode == "bayar-cmt":
+            cv = d.get("entity") or _cv_tagihan_cmt(bills.get(d.get("payment_id")), cv_po)
+        else:
+            cv = d.get("entity")            # sama dengan kolom CV daftar Belum masuk jurnal (kosong = DA)
+        if matches_entity(cv, ent):
+            per[s.label] = per.get(s.label, 0) + 1
     return {"jumlah": sum(per.values()), "per_jenis": per}
 
 
@@ -120,10 +173,19 @@ async def _marketplace(db, period: str, ent: str) -> dict:
         c = per.setdefault(r.get("account_id"), [0, 0])
         c[0] += 1
         c[1] += 1 if r.get("math_verified") is False else 0
-    return {"berlaku": True, "dipakai": await _ada(db, SETTLEMENTS),
-            "toko": [{"id": t.get("id"), "nama": t.get("account_name") or t.get("id"),
-                      "jumlah": per.get(t.get("id"), [0, 0])[0], "selisih": per.get(t.get("id"), [0, 0])[1]}
-                     for t in toko]}
+    # Review 30 Nov: pencairan hanya wajib untuk toko yang punya pesanan IMPOR (bukan input manual) yang dihitung omzet
+    # bulan ini — tanggal pesanan = jam dinding WIB (aturan & saringan core.ukuran_penjualan). Satu find_one per toko.
+    from core import ukuran_penjualan as U
+    awal, _ = tb.rentang(period)
+    saring = [U.filter_tanggal("order_date", awal, akhir), U.filter_dihitung_omzet(),
+              {"_source_type": {"$ne": U.SUMBER_MANUAL}}]
+    out = []
+    for t in toko:
+        tid = t.get("id")
+        jual = await db.marketing_orders.find_one({"account_id": tid, "$and": saring}, {"_id": 0, "id": 1})
+        out.append({"id": tid, "nama": t.get("account_name") or tid, "jumlah": per.get(tid, [0, 0])[0],
+                    "selisih": per.get(tid, [0, 0])[1], "pesanan": jual is not None})
+    return {"berlaku": True, "dipakai": await _ada(db, SETTLEMENTS), "toko": out}
 
 
 # ── 5. opname stok akhir bulan ───────────────────────────────────────────────────────────────────────────────────
@@ -133,19 +195,29 @@ async def _opname(db, period: str, ent: str) -> dict:
     from core.opname_engine import ENGINE, MODE_OPENING, SESS
     dari, sampai = tb.jendela_opname(period)
     base = {"engine": ENGINE, "mode": {"$ne": MODE_OPENING}}
-    proj = {"_id": 0, "id": 1, "session_no": 1, "status": 1, "count_date": 1, "scope_label": 1, "snapshot_at": 1,
-            "created_at": 1}
-    sesi = {s.get("id") or s.get("session_no"): s for s in await db[SESS].find(
-        {**base, "count_date": {"$gte": dari, "$lte": sampai}}, proj).to_list(500)}
-    for s in await db[SESS].find({**base, "status": "counting"}, proj).to_list(500):   # belum punya tanggal hitung
-        if dari <= (wib_date_of(s.get("snapshot_at") or s.get("created_at")) or "") <= sampai:
-            sesi.setdefault(s.get("id") or s.get("session_no"), s)
+    rentang_ = {"$gte": dari, "$lte": sampai}
+    proj = {"_id": 0, "id": 1, "session_no": 1, "status": 1, "count_date": 1, "tanggal_transaksi": 1,
+            "scope_label": 1, "snapshot_at": 1, "created_at": 1}
+
+    def tanggal(s: dict) -> str:
+        # review 30 Nov: tanggal transaksi (jurnal opname ikut tanggal ini, mis. dihitung 1 Des "per 30 Nov") lebih
+        # dulu; cadangan tanggal hitung, lalu jam snapshot (sesi yang masih dihitung).
+        return wib_date_of(s.get("tanggal_transaksi")) or s.get("count_date") or \
+            wib_date_of(s.get("snapshot_at") or s.get("created_at"))
+
+    sesi = {}
+    for q in ({**base, "tanggal_transaksi": rentang_},
+              {**base, "tanggal_transaksi": {"$in": [None, ""]}, "count_date": rentang_},
+              {**base, "status": "counting"}):                       # sesi yang masih dihitung belum punya tanggal
+        for s in await db[SESS].find(q, proj).to_list(500):
+            if dari <= (tanggal(s) or "") <= sampai:
+                sesi.setdefault(s.get("id") or s.get("session_no"), s)
     ok, tunda = [], []
     for s in sesi.values():
         if s.get("status") in ("rejected", "cancelled"):
             continue
         item = {"nomor": s.get("session_no") or s.get("id"), "cakupan": s.get("scope_label") or "",
-                "tanggal": s.get("count_date") or wib_date_of(s.get("snapshot_at") or s.get("created_at"))}
+                "tanggal": tanggal(s)}
         (ok if s.get("status") == "approved" else tunda).append(item)
     ok.sort(key=lambda x: str(x["tanggal"]))
     tunda.sort(key=lambda x: str(x["tanggal"]))
@@ -161,16 +233,21 @@ async def _tagihan(db, period: str, ent: str) -> dict:
     ap = [r for r in await db.rahaza_ap_invoices.find(
               {"issue_date": {"$regex": f"^{period}"}, "status": {"$nin": _MATI}, **tanpa_jurnal}, {"_id": 0}
           ).to_list(BATAS) if matches_entity(entity_of_doc(r), ent)]
-    bills = [b for b in await db.dewi_cmt_payments.find({"status": {"$nin": _MATI}, **tanpa_jurnal}, {"_id": 0}
-                                                          ).to_list(BATAS)
+    # Tanggal tagihan CMT = issue_date → period_end → created_at (WIB). Dibaca hanya sekitar bulan ini (review 30 Nov:
+    # dulu semua tagihan belum berjurnal dimuat); sisi tepinya disaring lagi di bawah.
+    kosong = {"$in": [None, ""]}
+    t0 = datetime.fromisoformat(awal).replace(tzinfo=timezone.utc) - timedelta(days=1)
+    t1 = datetime.fromisoformat(akhir).replace(tzinfo=timezone.utc) + timedelta(days=1)
+    bulan = {"$regex": f"^{period}"}
+    sekitar = [{"issue_date": bulan}, {"issue_date": kosong, "period_end": bulan},
+               {"issue_date": kosong, "period_end": kosong, "created_at": {"$gte": t0, "$lt": t1}},
+               {"issue_date": kosong, "period_end": kosong,
+                "created_at": {"$gte": (t0.date()).isoformat(), "$lte": akhir + "￿"}}]
+    bills = [b for b in await db.dewi_cmt_payments.find(
+                 {"status": {"$nin": _MATI}, **tanpa_jurnal, "$or": sekitar}, {"_id": 0}).to_list(BATAS)
              if awal <= _tanggal(b, ("issue_date", "period_end", "created_at")) <= akhir]
-    po_ids = sorted({b.get("po_id") for b in bills if b.get("po_id")})
-    bt = {}
-    if po_ids:   # CV tagihan CMT = jenis PO (maklon → CV Sukma), sama dengan core.payables.open_payable_rows
-        async for po in db.production_pos.find({"id": {"$in": po_ids}}, {"_id": 0, "id": 1, "business_type": 1}):
-            bt[po.get("id")] = po.get("business_type")
-    bills = [b for b in bills if matches_entity(
-        b.get("entity") or (entity_for_business_type(bt.get(b.get("po_id"))) if b.get("po_id") else DA), ent)]
+    cv_po = await _cv_po(db, [b.get("po_id") for b in bills])   # = cmt_bill_entity (maklon → CV Sukma)
+    bills = [b for b in bills if matches_entity(_cv_tagihan_cmt(b, cv_po), ent)]
     return {"dipakai": await _ada(db, "rahaza_ap_invoices") or await _ada(db, "dewi_cmt_payments"),
             "pemasok": len(ap), "cmt": len(bills),
             "nilai": round(sum(ap_row(r)["total"] for r in ap) + sum(cmt_row(b)["total"] for b in bills), 2)}
@@ -213,7 +290,13 @@ async def _gaji(db, period: str, ent: str) -> dict:
         {"status": {"$ne": "cancelled"}, "$or": [{"period_to": bulan},
                                                  {"period_to": {"$in": [None, ""]}, "period_from": bulan}]},
         {"_id": 0, "id": 1, "run_number": 1, "status": 1}).to_list(200)
+    # Review 30 Nov: gaji sebelum run ERP pertama (mis. gaji November 2026) dicatat lewat jurnal manual → bulan-bulan
+    # itu "tidak ada data". Run pertama = bulan gaji (period_to) paling awal selain run yang dibatalkan.
+    pertama = await db.rahaza_payroll_runs.find(
+        {"status": {"$ne": "cancelled"}, "period_to": {"$nin": [None, ""]}}, {"_id": 0, "period_to": 1}
+    ).sort("period_to", 1).limit(1).to_list(1)
     return {"berlaku": True, "dipakai": await _ada(db, "rahaza_payroll_runs"),
+            "mulai": str((pertama[0] if pertama else {}).get("period_to") or "")[:7] or None,
             "run": [{"nomor": r.get("run_number") or r.get("id"), "status": r.get("status"),
                      "label": LABEL_STATUS_RUN.get(r.get("status"), r.get("status"))} for r in runs]}
 
@@ -256,38 +339,83 @@ _PENGUMPUL = {"jurnal": _jurnal, "draf": _draf, "bank": _bank, "marketplace": _m
               "tagihan": _tagihan, "kasbon": _kasbon, "gaji": _gaji, "penyusutan": _penyusutan, "antar_cv": _antar_cv}
 
 
-async def kumpulkan_fakta(db, period: str, ent: str) -> dict:
+async def _aman(kode: str, fn, db, period: str, ent: str) -> dict:
+    try:
+        return await fn(db, period, ent)
+    except Exception:  # noqa: BLE001 — satu sumber bermasalah tidak menjatuhkan daftar
+        log.exception("daftar periksa tutup buku: pemeriksaan %s %s %s gagal", kode, ent, period)
+        return {"galat": True}
+
+
+async def kumpulkan_fakta(db, period: str, ent: str, *, antar_cv: Optional[dict] = None) -> dict:
+    """Fakta 10 pemeriksaan; pengumpul berjalan bersamaan. `antar_cv` = hasil saldo antar CV yang sudah dihitung
+    (laporannya sama untuk kedua CV — Beranda Gabungan menghitungnya sekali)."""
     tb.rentang(period)   # ValueError bila kode periode rusak
-    out = {}
-    for kode, fn in _PENGUMPUL.items():
-        try:
-            out[kode] = await fn(db, period, ent)
-        except Exception:  # noqa: BLE001 — satu sumber bermasalah tidak menjatuhkan daftar
-            log.exception("daftar periksa tutup buku: pemeriksaan %s %s %s gagal", kode, ent, period)
-            out[kode] = {"galat": True}
-    return out
+    kode = [k for k in _PENGUMPUL if not (k == "antar_cv" and antar_cv is not None)]
+    hasil = await asyncio.gather(*(_aman(k, _PENGUMPUL[k], db, period, ent) for k in kode))
+    out = dict(zip(kode, hasil))
+    if antar_cv is not None:
+        out["antar_cv"] = antar_cv
+    return {k: out[k] for k in _PENGUMPUL}
+
+
+# ── simpanan sementara fakta untuk Beranda (per proses) ─────────────────────────────────────────────────────────
+CACHE_DETIK = 300
+_CACHE: dict = {}
+
+
+def bersihkan_cache() -> None:
+    _CACHE.clear()
+
+
+def _simpan(db, ent: str, period: str, fakta: dict) -> None:
+    sekarang = time.monotonic()
+    for k in [k for k, (sampai, _) in _CACHE.items() if sampai <= sekarang]:
+        _CACHE.pop(k, None)
+    _CACHE[(id(db), ent, period)] = (sekarang + CACHE_DETIK, fakta)
+
+
+def _ambil(db, ent: str, period: str) -> Optional[dict]:
+    hit = _CACHE.get((id(db), ent, period))
+    return hit[1] if hit and hit[0] > time.monotonic() else None
+
+
+async def _serah_dan_susun(db, fakta: dict, period: str, ent: str, today: date, periode: Optional[dict]) -> dict:
+    serah = await db.finance_tutup_buku_serah.find({"entity": ent, "period_code": period}, {"_id": 0}).to_list(50)
+    return tb.susun_daftar(fakta, period_code=period, entity=ent, today=today, serah=serah, periode=periode)
 
 
 async def daftar_periksa(db, period: str, ent: str, today: date) -> dict:
-    """Daftar periksa lengkap satu (CV, bulan): fakta + tanda serah bukti divisi + riwayat periode."""
+    """Daftar periksa lengkap satu (CV, bulan), selalu dihitung ulang (layar Tutup buku & tombol Tutup); hasil fakta
+    otomatisnya sekaligus menyegarkan simpanan Beranda."""
     fakta = await kumpulkan_fakta(db, period, ent)
-    serah = await db.finance_tutup_buku_serah.find({"entity": ent, "period_code": period}, {"_id": 0}).to_list(50)
+    _simpan(db, ent, period, fakta)
     per = await db.rahaza_periods.find_one({"period_code": period, **entity_match(ent)}, {"_id": 0})
-    return tb.susun_daftar(fakta, period_code=period, entity=ent, today=today, serah=serah, periode=per)
+    return await _serah_dan_susun(db, fakta, period, ent, today, per)
 
 
 async def pengingat(db, today: date, entity: str) -> list[dict]:
-    """Baris "Perlu ditindaklanjuti" Beranda Keuangan: sejak tanggal 1 sampai periode bulan lalu ditutup (per CV)."""
+    """Baris "Perlu ditindaklanjuti" Beranda Keuangan: sejak tanggal 1 sampai periode bulan lalu ditutup (per CV).
+
+    Jalur murah (review 30 Nov): status periode & tanda divisi dibaca segar; fakta otomatis dari simpanan sementara
+    (CACHE_DETIK) bila ada; saldo antar CV dihitung SEKALI untuk kedua CV."""
     lalu = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
     cvs = (DA, SMU) if entity in (ALL, None, "") else (entity,)
     out = []
+    antar = None
     for ent in cvs:
         if not await db.rahaza_periods.find_one({"period_code": lalu, "status": "open", **entity_match(ent)},
                                                 {"_id": 0, "id": 1}):
             continue
-        dp = await daftar_periksa(db, lalu, ent, today)
+        fakta = _ambil(db, ent, lalu)
+        if fakta is None:
+            if antar is None:
+                antar = await _aman("antar_cv", _antar_cv, db, lalu, ent)
+            fakta = await kumpulkan_fakta(db, lalu, ent, antar_cv=antar)
+            _simpan(db, ent, lalu, fakta)
+        dp = await _serah_dan_susun(db, fakta, lalu, ent, today, {"status": "open"})
         r, t = dp["ringkas"], dp["target"]
-        n = r["periksa_belum"] + r["divisi_total"] - r["divisi_diterima"]
+        n = r["periksa_belum"] + r["divisi_total"] - r["divisi_beres"]
         cv = f" ({dp['entity_label']})" if len(cvs) > 1 else ""
         if n:
             label = (f"butir daftar periksa tutup buku {lalu}{cv} belum beres · bukti divisi paling lambat "
