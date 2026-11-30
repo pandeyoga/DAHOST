@@ -26,6 +26,7 @@ import RincianGajiStaf from './payroll/RincianGajiStaf';
 import LinimasaGaji from './payroll/LinimasaGaji';
 import HariTanpaCatatanPanel, { hariTanpaCatatan } from './payroll/HariTanpaCatatanPanel';
 import { punyaCentang } from '../../lib/rbac';
+import { teksPeringatan, jumlahPeringatan } from './payroll/rincianGaji';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -572,8 +573,9 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
         {r.cancel_request?.status === 'pending' && <StatusBadge status="pending" label="Pembatalan diajukan" tone="warning" />}
         {(r.warnings || []).length > 0 && (
           <span className="inline-flex items-center gap-1 text-xs text-[hsl(var(--warning-text))]"
-            title={(r.warnings || []).map(w => `${w.employee_name}: ${w.message}`).join('\n')} data-testid={`run-warn-${r.run_number}`}>
-            <AlertTriangle className="h-3.5 w-3.5" />{r.warnings.length} peringatan
+            title={(r.warnings || []).map((w) => { const t = teksPeringatan(w); return `${t.siapa}: ${t.pesan}`; }).join('\n')}
+            data-testid={`run-warn-${r.run_number}`}>
+            <AlertTriangle className="h-3.5 w-3.5" />{jumlahPeringatan(r.warnings)} peringatan
           </span>
         )}
         {(r.gl_je_number || r.post_error) && <GLStatusBadge run={r} onNavigate={onNavigate} />}
@@ -622,7 +624,7 @@ export default function RahazaPayrollRunModule({ token, onNavigate }) {
             { label: 'Bersih (Rp)', nilai: (r) => Number(r.total_net || 0) },
             { label: 'Jurnal finalisasi', nilai: (r) => r.gl_je_number || '' },
             { label: 'Jurnal pembayaran', nilai: (r) => r.payment_gl_je_number || '' },
-            { label: 'Peringatan', nilai: (r) => (r.warnings || []).length },
+            { label: 'Peringatan', nilai: (r) => jumlahPeringatan(r.warnings) },
           ]} />
         <Button variant="outline" size="icon" onClick={refresh} disabled={loading} title="Muat ulang" aria-label="Muat ulang"
           data-testid="pr-refresh"><RefreshCw className={loading ? 'animate-spin' : ''} /></Button>
@@ -918,10 +920,10 @@ const angkaHari = (v) => (Number(v || 0) ? Number(v).toLocaleString('id-ID', { m
 function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel, onVoidObligation, onRecalc }) {
   const run = data.run;
   const payslips = data.payslips || [];
-  // 2026-11-09 (Q8, keputusan owner): Keuangan hanya total run + nilai transfer per karyawan (tanpa komponen slip).
+  // 30 Nov 2026 (pengguna): Finance/Accounting hanya melihat TOTAL (per komponen + jumlah staf) — tanpa nama,
+  // rekening, atau gaji per orang (dulu Q8: nilai transfer per karyawan).
   const rincianTersembunyi = Boolean(data.detail_hidden);
-  const transfers = data.transfers || [];
-  const jumlahSlip = rincianTersembunyi ? transfers.length : payslips.length;
+  const jumlahSlip = rincianTersembunyi ? Number(data.ringkasan?.jumlah_staf ?? run.total_employees ?? 0) : payslips.length;
   const locked = run.status !== 'draft';
   const bisaTandai = run.status === 'draft' || run.status === 'submitted';
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -1070,10 +1072,12 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
 
         {/* 2026-11-02 (K24): peringatan lembur bertarif 0 */}
         {peringatan.length > 0 && (
-          <Notice tone="warning" icon={AlertTriangle} title={`${peringatan.length} peringatan — periksa sebelum diajukan`} testId="run-warnings">
+          <Notice tone="warning" icon={AlertTriangle} title={`${jumlahPeringatan(peringatan)} peringatan — periksa sebelum diajukan`} testId="run-warnings">
             <ul className="space-y-0.5">
-              {(semuaPeringatan ? peringatan : peringatan.slice(0, 5)).map((w, i) => (
-                <li key={`${w.employee_id}-${w.type}-${i}`}><strong>{w.employee_name}</strong> — {w.message}</li>))}
+              {(semuaPeringatan ? peringatan : peringatan.slice(0, 5)).map((w, i) => {
+                const t = teksPeringatan(w);
+                return <li key={`${w.employee_id || w.type}-${i}`}><strong>{t.siapa}</strong> — {t.pesan}</li>;
+              })}
             </ul>
             {peringatan.length > 5 && (
               <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setSemuaPeringatan(v => !v)}
@@ -1122,8 +1126,8 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
 
         {rincianTersembunyi && (
           <div className="space-y-2">
-            <Notice tone="info" icon={ShieldAlert} title="Rincian slip khusus penggajian" testId="pr-transfer-notice">
-              Peran Anda melihat total per komponen, kasbon, dan nilai transfer per karyawan. Rincian gaji per orang dan linimasa hanya untuk owner, admin, dan HR penggajian.
+            <Notice tone="info" icon={ShieldAlert} title="Hanya total gaji" testId="pr-transfer-notice">
+              Peran Anda melihat total per komponen dan jumlah staf. Nama, rekening, dan gaji per orang hanya untuk pemilik dan HR penggajian.
             </Notice>
             {ringkasan && (
               <dl className="grid gap-x-6 sm:grid-cols-2" data-testid="pr-ringkasan-komponen">
@@ -1134,6 +1138,7 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
                   {Number(ringkasan.pendapatan?.penyesuaian || 0) !== 0 && (
                     <BarisDetail label="Penyesuaian pendapatan"><span className="tabular-nums">{fmtIDR(ringkasan.pendapatan.penyesuaian)}</span></BarisDetail>)}
                   <BarisDetail label="Bruto"><span className="font-semibold tabular-nums">{fmtIDR(ringkasan.bruto)}</span></BarisDetail>
+                  <BarisDetail label="Jumlah staf"><span className="tabular-nums">{ringkasan.jumlah_staf ?? jumlahSlip}</span></BarisDetail>
                 </div>
                 <div className="divide-y divide-[var(--glass-border)]">
                   {Object.entries(ringkasan.potongan?.by_type || {}).filter(([, v]) => Number(v)).map(([k, v]) => (
@@ -1144,19 +1149,9 @@ function RunDetailPanel({ data, token, aksi, onClose, onRefresh, onDownloadExcel
             )}
             <div className="flex justify-end">
               <Button variant="outline" size="sm" onClick={() => onDownloadExcel(run.id, run.run_number)} data-testid="pr-download-excel">
-                <FileText />Excel transfer bank
+                <FileText />Unduh total (Excel)
               </Button>
             </div>
-            <TabelData baris={transfers} kunci={(t) => t.id || t.employee_id} testId="pr-transfers"
-              kolom={[
-                { kunci: 'karyawan', label: 'Karyawan', hp: 'judul', isi: (t) => (
-                  <div className="min-w-0"><p className="font-medium">{t.employee_name}</p><p className="text-xs text-muted-foreground">{t.employee_code}</p></div>) },
-                { kunci: 'bank', label: 'Bank', isi: (t) => t.bank_name || '—' },
-                { kunci: 'rekening', label: 'No. rekening', isi: (t) => <span className="tabular-nums">{t.bank_account_number || '—'}</span> },
-                { kunci: 'kasbon', label: 'Kasbon dipotong', rata: 'kanan', isi: (t) => <span className="tabular-nums">{Number(t.kasbon || 0) ? fmtIDR(t.kasbon) : '—'}</span> },
-                { kunci: 'bersih', label: 'Gaji bersih (transfer)', rata: 'kanan', isi: (t) => <span className="font-semibold tabular-nums">{fmtIDR(t.net_pay)}</span> },
-              ]}
-              kosong={<EmptyState title="Belum ada data transfer" description="Run ini tidak berisi slip gaji." />} />
           </div>
         )}
 

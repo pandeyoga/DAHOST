@@ -19,7 +19,7 @@ from routes.rahaza_payroll_shared import (
     employee_is_active, find_duplicate_run_conflicts,
     list_payment_cash_accounts, resolve_payment_account, parse_ymd,
     kasbon_deducted_elsewhere,
-    run_warnings, negative_net_slips, carry_manual_adjustments, check_segregation, apply_correction_trail,
+    run_warnings, peringatan_total, negative_net_slips, carry_manual_adjustments, check_segregation, apply_correction_trail,
 )
 from routes.rahaza_posting import post_payroll_run, payroll_deduction_totals
 from core.roles import FINANCE_ROLES, HR_ROLES
@@ -44,12 +44,15 @@ router = APIRouter(prefix="/api/rahaza", tags=["rahaza-payroll-runs"],
 
 @router.get("/payroll-runs")
 async def list_runs(request: Request, status: Optional[str] = None, limit: int = 50, skip: int = 0):
-    await require_auth(request)
+    user = await require_auth(request)
     db = get_db()
     q = {}
     if status:
         q["status"] = status
     rows = await db.rahaza_payroll_runs.find(q, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(500)
+    from routes.rahaza_payroll_shared import can_view_payroll_detail
+    if not can_view_payroll_detail(user):   # 30 Nov 2026 (pengguna): selain HR penggajian & pemilik hanya total
+        rows = [run_total_saja(r) for r in rows]
     return serialize_doc(rows)
 
 
@@ -229,10 +232,10 @@ async def get_run(run_id: str, request: Request):
         raise HTTPException(404, "Payroll run tidak ditemukan.")
     payslips = await db.rahaza_payslips.find({"run_id": run_id}, {"_id": 0}).sort("employee_code", 1).to_list(500)
     if mode == "transfer":
-        # Keuangan (Q8): total run + nilai transfer per karyawan, tanpa komponen slip per orang. Tinjauan 30 Nov
-        # (spek 6.4): untuk Cek gaji Accounting juga melihat total per komponen, kasbon per staf, dan peringatan.
-        safe_run = {k: v for k, v in run.items() if k not in ("excluded_employees",)}
-        return serialize_doc({"run": safe_run, "payslips": [], "transfers": await _transfer_rows(db, payslips),
+        # 30 Nov 2026 (pengguna): Finance/Accounting HANYA TOTAL — total per komponen (Cek gaji), jumlah staf, dan
+        # peringatan per jenis tanpa nama. Tidak ada nama, rekening, atau gaji per orang (dulu Q8: nilai transfer
+        # per karyawan). Daftar transfer per orang hanya untuk HR penggajian dan pemilik.
+        return serialize_doc({"run": run_total_saja(run), "payslips": [], "transfers": [],
                               "ringkasan": ringkasan_komponen(payslips), "detail_hidden": True})
     return serialize_doc({"run": run, "payslips": payslips, "transfers": await _transfer_rows(db, payslips),
                           "detail_hidden": False})
@@ -244,7 +247,50 @@ def ringkasan_komponen(payslips: list) -> dict:
         return round(sum(float(s.get(f) or 0) for s in payslips))
     return {"pendapatan": {"upah": jumlah("earnings_total"), "tunjangan": jumlah("allowance_total"),
                            "lembur": jumlah("overtime_amount"), "penyesuaian": jumlah("manual_addition")},
-            "bruto": jumlah("gross_pay"), "potongan": payroll_deduction_totals(payslips), "bersih": jumlah("net_pay")}
+            "bruto": jumlah("gross_pay"), "potongan": payroll_deduction_totals(payslips), "bersih": jumlah("net_pay"),
+            "jumlah_staf": len(payslips)}
+
+
+# Isian dokumen run yang menyebut staf satu per satu — tidak dikirim ke Finance/Accounting (hanya total).
+_FIELD_PER_ORANG = ("excluded_employees", "kasbon_applied", "warnings")
+
+
+def run_total_saja(run: dict) -> dict:
+    """Dokumen run untuk Finance/Accounting & peran lain tanpa hak rincian: tanpa isian per orang; peringatan
+    dikelompokkan per jenis (jumlah staf, tanpa nama)."""
+    out = {k: v for k, v in run.items() if k not in _FIELD_PER_ORANG}
+    out["warnings"] = peringatan_total(run.get("warnings"))
+    return out
+_LABEL_POTONGAN_TOTAL = (("pph21", "PPh 21"), ("bpjs", "BPJS karyawan"), ("kasbon", "Kasbon"),
+                         ("other", "Potongan kehadiran & lainnya"), ("manual", "Potongan penyesuaian"))
+
+
+def _buku_ringkasan(run: dict, payslips: list):
+    """Buku kerja untuk Finance/Accounting (30 Nov 2026, pengguna): satu lembar total, tanpa baris per orang."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    rk = ringkasan_komponen(payslips)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ringkasan"
+    ws.append([f"Total gaji {run.get('run_number') or ''}"])
+    ws["A1"].font = Font(bold=True, size=12)
+    ws.append(["Periode", f"{run.get('period_from') or ''} s/d {run.get('period_to') or ''}"])
+    ws.append(["Jumlah staf", rk["jumlah_staf"]])
+    ws.append([])
+    p = rk["pendapatan"]
+    baris = [("Upah", p["upah"]), ("Tunjangan", p["tunjangan"]), ("Lembur", p["lembur"]),
+             ("Penyesuaian pendapatan", p["penyesuaian"]), ("Bruto", rk["bruto"])]
+    baris += [(label, round(rk["potongan"].get(k) or 0)) for k, label in _LABEL_POTONGAN_TOTAL]
+    baris += [("Total potongan", round(rk["bruto"] - rk["bersih"])), ("Gaji bersih", rk["bersih"])]
+    for label, nilai in baris:
+        ws.append([label, nilai])
+        ws.cell(row=ws.max_row, column=2).number_format = "#,##0"
+        if label in ("Bruto", "Total potongan", "Gaji bersih"):
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+    ws.column_dimensions["A"].width = 30
+    ws.column_dimensions["B"].width = 22
+    return wb
 
 
 async def _json_body(request: Request) -> dict:
@@ -1211,7 +1257,7 @@ async def cancel_run(run_id: str, request: Request):
 async def export_run_excel(run_id: str, request: Request):
     """Export payroll run ke Excel — 1 sheet rekapitulasi + 1 sheet per karyawan + data transfer bank.
 
-    2026-11-09 (Q8): Keuangan (tanpa hak rincian gaji) hanya menerima lembar "Data Transfer Bank"."""
+    30 Nov 2026 (pengguna): Finance/Accounting (tanpa hak rincian gaji) hanya menerima lembar "Ringkasan" (total)."""
     _, mode = await _payroll_view_mode(request)
     db = get_db()
     run = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0})
@@ -1220,6 +1266,15 @@ async def export_run_excel(run_id: str, request: Request):
     payslips = await db.rahaza_payslips.find(
         {"$or": [{"run_id": run_id}, {"payroll_run_id": run_id}]}, {"_id": 0}
     ).sort("employee_code", 1).to_list(500)
+    if mode == "transfer":
+        # 30 Nov 2026 (pengguna): Finance/Accounting hanya TOTAL — satu lembar Ringkasan (tanpa rekap per orang,
+        # slip, maupun data transfer bank per karyawan).
+        buf = io.BytesIO()
+        _buku_ringkasan(run, payslips).save(buf)
+        buf.seek(0)
+        nama = f"total_gaji_{str(run.get('run_number') or run_id).replace('/', '-')}.xlsx"
+        return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                 headers={"Content-Disposition": f'attachment; filename="{nama}"'})
 
     # ── Style helpers ────────────────────────────────────────────────────────
     BG_HEADER   = PatternFill("solid", fgColor="1A3A5C")   # Navy gelap
@@ -1578,11 +1633,6 @@ async def export_run_excel(run_id: str, request: Request):
     _cell(ws3, tr3, 5, total_net, font=FG_DARK_B, fill=BG_TOTAL, align=RIGHT, border=BORDER_MED, num_fmt=IDR_FMT)
     ws3.row_dimensions[tr3].height = 20
 
-    if mode == "transfer":   # Q8: Keuangan — tanpa rekap komponen & slip per karyawan
-        for title in ("Rekapitulasi", "Slip Individual"):
-            if title in wb.sheetnames:
-                wb.remove(wb[title])
-
     # ── Stream ke response ────────────────────────────────────────────────────
     buf = io.BytesIO()
     wb.save(buf)
@@ -1622,16 +1672,15 @@ async def export_run_csv(run_id: str, request: Request):
 
     buf = io.StringIO()
     w = csv.writer(buf)
-    if mode == "transfer":
-        w.writerow(["run_number", "period_from", "period_to", "employee_code", "employee_name", "bank_name",
-                    "bank_account_number", "net_pay"])
-        for t in await _transfer_rows(db, payslips):
-            w.writerow([run.get("run_number"), run.get("period_from"), run.get("period_to"), t["employee_code"],
-                        t["employee_name"], t["bank_name"], t["bank_account_number"], t["net_pay"]])
+    if mode == "transfer":   # 30 Nov 2026 (pengguna): Finance/Accounting hanya TOTAL — satu baris
+        rk = ringkasan_komponen(payslips)
+        w.writerow(["run_number", "period_from", "period_to", "jumlah_staf", "bruto", "potongan", "bersih"])
+        w.writerow([run.get("run_number"), run.get("period_from"), run.get("period_to"), rk["jumlah_staf"],
+                    rk["bruto"], round(rk["bruto"] - rk["bersih"]), rk["bersih"]])
         buf.seek(0)
         safe_num = str(run.get("run_number") or run_id).replace("/", "-")
         return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
-                                 headers={"Content-Disposition": f'attachment; filename="transfer_{safe_num}.csv"'})
+                                 headers={"Content-Disposition": f'attachment; filename="total_gaji_{safe_num}.csv"'})
     w.writerow([
         "run_number", "period_from", "period_to",
         "employee_code", "employee_name", "pay_scheme",
