@@ -121,3 +121,13 @@ export function rincianHari(h = {}) {
   if (h.status === 'tanpa_catatan') out.push({ label: 'Perlu tindakan', nilai: 'HR memilih statusnya (alpa, hadir, izin, sakit)' });
   return out;
 }
+
+/** Peringatan run (30 Nov 2026): HR penggajian menerima satu baris per staf; Finance/Accounting menerima per jenis
+ *  dengan jumlah staf tanpa nama (hanya total). */
+export function teksPeringatan(w = {}) {
+  return { siapa: w.employee_name || `${Number(w.jumlah || 0)} staf`, pesan: w.message || '' };
+}
+
+export function jumlahPeringatan(daftar) {
+  return (daftar || []).reduce((n, w) => n + (w.employee_name || w.jumlah == null ? 1 : Number(w.jumlah || 0)), 0);
+}

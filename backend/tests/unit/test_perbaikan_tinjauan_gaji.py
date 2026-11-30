@@ -184,8 +184,10 @@ def test_accounting_melihat_ringkasan_komponen_kasbon_dan_peringatan(env, monkey
     rk = out["ringkasan"]
     assert rk["pendapatan"] == {"upah": 2_700_000, "tunjangan": 300_000, "lembur": 0, "penyesuaian": 0}
     assert rk["potongan"]["kasbon"] == 200_000 and rk["potongan"]["by_type"]["late"] == 50_000
-    assert out["transfers"][0]["kasbon"] == 200_000 and out["transfers"][0]["net_pay"] == 2_750_000
-    assert out["run"]["warnings"][0]["message"] == "Lembur tanpa tarif"
+    # 30 Nov 2026 (pengguna): Finance/Accounting hanya TOTAL — tanpa baris per orang, peringatan tanpa nama
+    assert out["transfers"] == [] and rk["jumlah_staf"] == 1 and rk["bersih"] == 2_750_000
+    assert out["run"]["warnings"] == [{"type": "lain", "jumlah": 1, "message": "Peringatan lain"}]
+    assert "Ani" not in str(out)
 
 
 # ── I6 ────────────────────────────────────────────────────────────────────────────────────────────────
