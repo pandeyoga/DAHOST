@@ -452,7 +452,10 @@ class TestUangMukaKasKecil:
         assert "belum dipetakan" in _err(pc.settle_advance(adv["id"], bad, dict(FIN))).detail
         body = pc.AdvanceSettleIn(items=[pc.SettleItem(category="transport", amount=300_000),
                                          pc.SettleItem(category="konsumsi", account_code="6-2900", amount=80_000)],
-                                  returned_amount=120_000, settle_date="2026-10-05")
+                                  returned_amount=120_000, settle_date="2026-10-05",
+                                  # 30 Nov 2026 (B6a): sisa uang kembali bertanggal sendiri (bawaan hari ini); di sini
+                                  # kembali hari yang sama dengan nota → tetap satu jurnal
+                                  tanggal_kembali="2026-10-05")
         out = run(pc.settle_advance(adv["id"], body, dict(FIN)))
         # Dr 6-3400 300.000 + Dr 6-2900 80.000 + Dr 1-1101 120.000 / Cr 1-1610 500.000
         assert _net(env.jes[-1]["lines"]) == {"6-3400": 300_000, "6-2900": 80_000, "1-1101": 120_000, "1-1610": -500_000}

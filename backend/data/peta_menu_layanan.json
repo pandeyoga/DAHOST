@@ -1937,6 +1937,10 @@
    "/api/prod/cmt-receipts/summary"
   ],
   [
+   "PUT",
+   "/api/prod/cmt-receipts/x"
+  ],
+  [
    "POST",
    "/api/prod/cmt-receipts/x/complete-qc"
   ],

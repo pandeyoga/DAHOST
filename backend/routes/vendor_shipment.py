@@ -400,6 +400,17 @@ async def create_vendor_shipment_internal(db, body: dict, user: dict, *, opening
     if shipment_po_id:
         _po_bt = await db.production_pos.find_one({'id': shipment_po_id}, {'_id': 0, 'business_type': 1})
         shipment_business_type = (_po_bt or {}).get('business_type', 'internal')
+    # 30 Nov 2026 (B6a, owner): TANGGAL TRANSAKSI ASLI kiriman (= tanggal kirim). Jurnal bahan keluar (dulu selalu
+    # "sekarang") dan nota aksesoris mengikuti tanggal ini. Diperiksa SEBELUM nomor terbit & stok dipotong; hanya untuk
+    # kiriman yang mengeluarkan bahan (saldo awal cutoff & kiriman oleh vendor tidak menjurnal apa pun).
+    tgl_kirim = None
+    if (body.get('shipment_type', 'NORMAL') in ('NORMAL', 'ADDITIONAL', 'REPLACEMENT') and not is_vendor(user)
+            and not opening):
+        from core.tanggal_transaksi import periksa_tanggal_transaksi
+        tgl_kirim = await periksa_tanggal_transaksi(
+            db, body.get('tanggal_transaksi') or body.get('shipment_date'), sumber='inventory_issue',
+            # aksesoris DA untuk PO maklon dijurnal di buku DA dan pasangannya di buku CV Sukma
+            entity=('DA', 'SMU') if shipment_business_type == 'maklon' else 'DA')
     # 2026-09-23 — nomor lewat kebijakan penomoran (otomatis/manual), diterbitkan
     # SETELAH semua validasi supaya nomor urut tidak terbuang oleh permintaan gagal.
     from core.doc_number_policy import issue_number
@@ -422,7 +433,8 @@ async def create_vendor_shipment_internal(db, body: dict, user: dict, *, opening
         'delivery_note_number': body.get('delivery_note_number', ''),
         'vendor_id': body['vendor_id'], 'vendor_name': vendor.get('garment_name', ''),
         'po_id': shipment_po_id, 'po_number': shipment_po_number,
-        'shipment_date': parse_date(body.get('shipment_date')) or now(),
+        'shipment_date': parse_date(body.get('shipment_date') or body.get('tanggal_transaksi')) or now(),
+        **({'tanggal_transaksi': tgl_kirim.isoformat()} if tgl_kirim else {}),
         'shipment_type': body.get('shipment_type', 'NORMAL'),
         'parent_shipment_id': body.get('parent_shipment_id'),
         'business_type': shipment_business_type,
@@ -584,7 +596,7 @@ async def create_vendor_shipment_internal(db, body: dict, user: dict, *, opening
             nota_lines = nac.baris_dari_hitungan((material_issue.get('kirim') or {}).get('aksesoris') or [],
                                                  nota_in['harga'])
             nota_out = await nac.buat(db, shipment=shipment, lines=nota_lines, cara_bayar=nota_in['cara_bayar'],
-                                      user=user)
+                                      user=user, tanggal=tgl_kirim)
         except HTTPException as e:
             nota_err = str(e.detail)
         except Exception:  # noqa: BLE001

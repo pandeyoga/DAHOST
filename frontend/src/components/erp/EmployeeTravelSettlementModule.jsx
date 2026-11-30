@@ -40,7 +40,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import SmartNativeSelect from '@/components/ui/smart-native-select';
 import FormPopup, { Isian } from '@/components/ui/form-popup';
-import DatePicker from '@/components/ui/date-picker';
+import DatePicker, { formatTanggalID } from '@/components/ui/date-picker';
+import TanggalTransaksiIsian, { tanggalAwal } from './TanggalTransaksiIsian';
 import TombolUnduh from '@/components/ui/tombol-unduh';
 import { Table, TableHeader, TableBody, TableFooter, TableRow, TableHead, TableCell } from '@/components/ui/table';
 import { EmptyState, StatusBadge as AtomStatusBadge } from './moduleAtoms';
@@ -174,6 +175,8 @@ function GLPreview({ settlement, bankAccount }) {
 function SettlementForm({ token, travel, onClose, onSaved }) {
   const [items, setItems] = useState([{ date: '', category: '', amount: '', notes: '', receipt_url: '' }]);
   const [notes, setNotes] = useState('');
+  // 30 Nov 2026 (B6a): tanggal nota/selesai dinas = tanggal jurnal penyelesaian
+  const [tanggal, setTanggal] = useState(tanggalAwal());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   // SESI #27 — kolom nomor mengikuti kebijakan Otomatis/Manual milik owner.
@@ -208,6 +211,7 @@ function SettlementForm({ token, travel, onClose, onSaved }) {
           actual_items: validItems.map(it => ({ ...it, amount: parseFloat(it.amount) })),
           ...docNumberPayload(numPolicy, 'settlement_number', stlNumber),
           notes,
+          tanggal_transaksi: tanggal,
         }),
       });
       const d = await r.json();
@@ -231,6 +235,9 @@ function SettlementForm({ token, travel, onClose, onSaved }) {
       <DocNumberField
         policy={numPolicy} value={stlNumber} onChange={setStlNumber}
         testId="settlement-docnum" label="Nomor Penyelesaian Dinas" />
+
+      <TanggalTransaksiIsian value={tanggal} onChange={setTanggal} testId="settlement-tanggal-transaksi"
+        petunjuk="Isi tanggal nota/selesai dinas bila dicatat setelah hari itu. Bulan yang sudah ditutup tidak bisa dipilih." />
 
       {/* Biaya aktual */}
       <div>
@@ -319,6 +326,8 @@ function SettlementDetail({ stl, token, onClose, onRefresh, user }) {
   // (`bank_account_id`), bawaan = rekening yang tercatat di settlement bila masih aktif.
   const { accounts: cashAccounts, loaded: cashLoaded } = usePaymentCashAccounts(token, 'DA');  // Tahap 8: dinas staf DA
   const [bankAccountId, setBankAccountId] = useState('');
+  const [tanggal, setTanggal] = useState(tanggalAwal(stl.tanggal_transaksi));
+  const [tglBayar, setTglBayar] = useState(tanggalAwal());   // sisi bank: hari selisih dibayar / diterima
   useEffect(() => {
     if (bankAccountId || !cashAccounts.length) return;
     if (stl.bank_account_id && cashAccounts.some(a => a.id === stl.bank_account_id)) setBankAccountId(stl.bank_account_id);
@@ -373,7 +382,8 @@ function SettlementDetail({ stl, token, onClose, onRefresh, user }) {
         )}
         {isFinance && stl.status === 'approved' && (
           <Button variant="success"
-            onClick={() => doAction('post', { bank_account_id: bankAccountId })}
+            onClick={() => doAction('post', { bank_account_id: bankAccountId, tanggal_transaksi: tanggal,
+              ...(needsBank ? { payment_date: tglBayar } : {}) })}
             disabled={loading || (needsBank && !bankAccountId)}
             title={needsBank && !bankAccountId ? 'Pilih rekening kas/bank untuk selisih dulu' : undefined}
             data-testid="stl-post-gl-btn">
@@ -417,7 +427,21 @@ function SettlementDetail({ stl, token, onClose, onRefresh, user }) {
             <p className="text-sm font-medium text-foreground">Rekening kas/bank untuk selisih<span className="ml-0.5 text-[hsl(var(--danger-text))]">*</span></p>
             <CashAccountSelect accounts={cashAccounts} loaded={cashLoaded} value={bankAccountId}
               onChange={setBankAccountId} valueKey="id" testId="stl-post-bank-account" />
+            <Isian label={stl.settlement_type === 'return' ? 'Tanggal uang diterima' : 'Tanggal bayar'} wajib
+              petunjuk="Mutasi bank selisih dicatat pada tanggal ini; beban tetap pada tanggal transaksi.">
+              <DatePicker value={tglBayar} onChange={(v) => setTglBayar(v || tanggalAwal())} max={tanggalAwal()}
+                bolehKosong={false} testId="stl-post-tanggal-bayar" />
+            </Isian>
           </div>
+        )}
+        {isFinance && stl.status === 'approved' && (
+          <TanggalTransaksiIsian value={tanggal} onChange={setTanggal} testId="stl-post-tanggal-transaksi" className="sm:w-80"
+            petunjuk="Tanggal jurnal penyelesaian (tanggal nota). Bulan yang sudah ditutup tidak bisa dipilih." />
+        )}
+        {stl.status !== 'approved' && stl.tanggal_transaksi && (
+          <p className="text-sm text-muted-foreground" data-testid="stl-tanggal-transaksi">
+            Tanggal transaksi <span className="font-medium text-foreground">{formatTanggalID(stl.tanggal_transaksi)}</span>
+          </p>
         )}
         {isFinance && <GLPreview settlement={stl} bankAccount={chosenBank} />}
 

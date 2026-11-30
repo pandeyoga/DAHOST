@@ -29,6 +29,7 @@ import { IconButton } from './IconButton';
 import { Notice, EmptyState, StatTile, StatusBadge } from './moduleAtoms';
 import PageLayout from './layout/PageLayout';
 import FormPopup, { Isian } from '@/components/ui/form-popup';
+import TanggalTransaksiIsian, { tanggalAwal } from './TanggalTransaksiIsian';
 import { BarisDetail } from '@/components/ui/detail-popup';
 import TabelData from '@/components/ui/tabel-data';
 import TombolUnduh from '@/components/ui/tombol-unduh';
@@ -65,6 +66,7 @@ const LINE_STATUS = {
 // Cakupan sesi, dari tingkat teratas ke bawah (gudang → zona → rak → bin).
 const CAKUPAN = [['semua', 'Seluruh gudang'], ['zona', 'Zona tertentu'], ['rak', 'Rak tertentu'], ['bin', 'Bin tertentu']];
 const KATA_CAKUPAN = { zona: 'zona', rak: 'rak', bin: 'bin' };
+const PETUNJUK_TGL_OPNAME = 'Bawaan: tanggal hitung terakhir. Dihitung tanggal 1 untuk stok akhir bulan lalu? Pilih tanggal akhir bulan itu. Bulan yang sudah ditutup tidak bisa dipilih.';
 
 /**
  * Daftar centang berkelompok (boleh pilih banyak) untuk zona/rak/bin di form sesi baru.
@@ -146,6 +148,11 @@ export default function WMSOpnameScanModule({ token, kind = '' }) {
   // 2026-11-09: opname STOK AWAL — nilai stok dibukukan ke ekuitas saldo awal (disetujui Keuangan/owner)
   const [opening, setOpening] = useState(false);
   const [problems, setProblems] = useState(null);   // daftar baris yang menolak approve stok awal
+  // 30 Nov 2026 (B6a): tanggal opname "per" — jurnal selisih mengikuti tanggal ini (mis. dihitung 1 Des, per 30 Nov)
+  // Dikirim HANYA bila staf mengubahnya (review 30 Nov): kosong = tanggal hitung, jadi sesi yang dibuka 28 Nov dan
+  // dihitung sampai 2 Des tetap terjurnal 2 Des.
+  const [tglBaru, setTglBaru] = useState(null);       // null = tidak dipilih
+  const [tglOpname, setTglOpname] = useState(null);
 
   // hitung
   const [ctxBin, setCtxBin] = useState({ id: '', label: '' });   // '' = lantai / belum dirak
@@ -264,7 +271,7 @@ export default function WMSOpnameScanModule({ token, kind = '' }) {
   };
   // Portal Aksesoris: bawaan = gudang induk lokasi aksesoris → zona aksesoris itu (dulu lokasinya langsung).
   const bukaBaru = () => {
-    setCakupan('semua'); setPilihan([]); setCodes(''); setOpening(false);
+    setCakupan('semua'); setPilihan([]); setCodes(''); setOpening(false); setTglBaru(null);
     const pref = kind ? locations.find((l) => l.storage_role === kind && !l.quarantine) : null;
     if (pref) {
       const top = pref.top_id || pref.id;
@@ -275,6 +282,10 @@ export default function WMSOpnameScanModule({ token, kind = '' }) {
   };
 
   const sess = view?.session;
+  // tanggal yang tersimpan di sesi (atau hari ini) — dikirim saat diajukan & disetujui
+  useEffect(() => { setTglOpname(null); }, [sess?.id, sess?.tanggal_transaksi]);
+  // Tampilan bawaan: tanggal pilihan tersimpan → tanggal hitung → hari ini (yang terakhir hanya tampilan, tidak dikirim)
+  const tglOpnameTampil = tglOpname || tanggalAwal(sess?.tanggal_transaksi || sess?.count_date);
   const sessLoc = locations.find((l) => l.id === sess?.location_id);
   const isRak = sess?.level === 'rak';
   const lantaiKode = sess?.floor_code || sess?.location_code;
@@ -313,7 +324,7 @@ export default function WMSOpnameScanModule({ token, kind = '' }) {
       const body = {
         location_id: locId, with_areas: true, sub_scope_type: subType, sub_scope_ids: subType ? pilihan : [], kinds,
         material_codes: codes.split(/[\s,;]+/).map((c) => c.trim()).filter(Boolean), source: kind || 'gudang',
-        opening: opening && hitungStok,
+        opening: opening && hitungStok, ...(tglBaru ? { tanggal_transaksi: tglBaru } : {}),
       };
       const r = await fetch(`${API}/api/wms/opname3/sessions`, { method: 'POST', headers: jsonH, body: JSON.stringify(body) });
       const d = await r.json();
@@ -397,9 +408,10 @@ export default function WMSOpnameScanModule({ token, kind = '' }) {
       // Aksesoris › Setujui); sesi gudang lewat pintu Sesi Opname (centang Opname Stok Gudang › Setujui). Sama dengan
       // server routes/wms_opname3.jenis_sesi.
       const pintuAksesoris = (action === 'approve' || action === 'reject') && sess.source === 'aksesoris';
+      const tgl = (action === 'submit' || action === 'approve') && !isRak && tglOpname ? { tanggal_transaksi: tglOpname } : {};
       const [r, d] = pintuAksesoris
-        ? await postAcc(`${sess.id}/${action}`, { notes, ...extra })
-        : await post(action, { session_id: sess.id, notes, ...extra });
+        ? await postAcc(`${sess.id}/${action}`, { notes, ...tgl, ...extra })
+        : await post(action, { session_id: sess.id, notes, ...tgl, ...extra });
       if (r.ok) {
         setZeroList(null); setProblems(null);
         if (action === 'approve') {
@@ -532,6 +544,8 @@ export default function WMSOpnameScanModule({ token, kind = '' }) {
               Opname stok awal (go-live)
             </label>
           </Isian>
+          <TanggalTransaksiIsian value={tglBaru || tanggalAwal()} onChange={setTglBaru} testId="opname-new-tanggal-transaksi"
+            petunjuk={PETUNJUK_TGL_OPNAME} />
           <Isian label="Hanya barang tertentu" htmlFor="opname-codes-field" petunjuk="Opsional — ketik atau scan kode, satu per baris. Kosongkan untuk menghitung semua barang.">
             <Textarea id="opname-codes-field" value={codes} onChange={(e) => setCodes(e.target.value)} rows={2} data-testid="opname-codes" />
           </Isian>
@@ -603,6 +617,10 @@ export default function WMSOpnameScanModule({ token, kind = '' }) {
     <div className="space-y-4" data-testid="wms-opname-scan-module">
       {header}
       {banner}
+      {!isRak && (status === 'counting' || status === 'submitted') && (
+        <TanggalTransaksiIsian value={tglOpnameTampil} onChange={setTglOpname} testId="opname-tanggal-transaksi"
+          petunjuk={PETUNJUK_TGL_OPNAME} className="sm:w-80" />
+      )}
 
       {zeroList && (
         <Notice tone="warning" icon={AlertTriangle} testId="opname-zero-confirm" title={`${zeroList.length} baris belum dihitung`}>

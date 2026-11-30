@@ -48,6 +48,7 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
 import PageLayout, { DetailPanel, RowDetail, RowToggle } from '../layout/PageLayout';
 import { PageLayoutSatuBaris } from './DataTable';
 import { EmptyState, Notice, StatTile, StatusBadge } from '../moduleAtoms';
+import TanggalTransaksiIsian, { tanggalAwal } from '../TanggalTransaksiIsian';
 import { formatDateID } from '@/lib/format';
 import { portalBusinessType, portalQuery } from '@/lib/portalScope';
 
@@ -208,6 +209,17 @@ export default function DAReceiveFromCMTModule({ portalId }) {
       toast.error(`Gagal menyelesaikan QC: ${e.message || e}`);
     } finally {
       setFinishing((p) => ({ ...p, [receipt.id]: false }));
+    }
+  };
+
+  // 30 Nov 2026 (B6a): tanggal terima = tanggal transaksi asli — jurnal barang jadi & tagihan CMT mengikuti tanggal ini
+  const ubahTanggal = async (receipt, tanggal) => {
+    try {
+      await apiPut(`/prod/cmt-receipts/${receipt.id}`, { tanggal_transaksi: tanggal });
+      toast.success(`Tanggal transaksi ${receipt.receipt_code} disimpan`);
+      await fetchAll();
+    } catch (e) {
+      toast.error(`Tanggal transaksi tidak disimpan: ${e.message || e}`);
     }
   };
 
@@ -506,7 +518,7 @@ export default function DAReceiveFromCMTModule({ portalId }) {
                       <RowDetail colSpan={10} testId={`receipt-lines-${r.receipt_code}`}>
                         <ReceiptLines receipt={r} editable={editable} draft={draft} savingLine={savingLine}
                           lineValue={lineValue} setLineDraft={setLineDraft} onSave={saveLine}
-                          onKoreksi={openKoreksi} onRework={openRework}
+                          onKoreksi={openKoreksi} onRework={openRework} onTanggal={ubahTanggal}
                           onAql={() => openAql(Number(r.total_claimed_by_cmt ?? r.total_shipped_by_cmt ?? 0),
                             `Penerimaan ${r.receipt_code} · ${r.cmt_name || ''} · ${r.po_number || ''}`)} />
                       </RowDetail>
@@ -619,10 +631,15 @@ export default function DAReceiveFromCMTModule({ portalId }) {
 }
 
 /* ── Baris barang satu penerimaan (di bawah barisnya) ───────────────────── */
-function ReceiptLines({ receipt: r, editable, draft, savingLine, lineValue, setLineDraft, onSave, onKoreksi, onRework, onAql }) {
+function ReceiptLines({ receipt: r, editable, draft, savingLine, lineValue, setLineDraft, onSave, onKoreksi, onRework, onAql, onTanggal }) {
   const lines = r.lines || [];
   return (
     <div className="space-y-2">
+      {editable && onTanggal && (
+        <TanggalTransaksiIsian value={tanggalAwal(r.tanggal_transaksi || r.receipt_date)} onChange={(v) => onTanggal(r, v)}
+          testId={`receipt-tanggal-${r.receipt_code}`} className="sm:w-80"
+          petunjuk="Tanggal barang diterima; jurnal barang jadi dan tagihan CMT mengikuti tanggal ini. Bulan yang sudah ditutup tidak bisa dipilih." />
+      )}
       {lines.length === 0 ? (
         <EmptyState icon={Package} title="Penerimaan ini belum berisi barang"
           description="Deklarasi kirim vendor mungkin kosong — minta vendor melengkapi deklarasinya." />

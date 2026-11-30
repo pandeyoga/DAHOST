@@ -45,6 +45,7 @@ import DatePicker, { formatTanggalID } from '@/components/ui/date-picker';
 import PageLayout from './layout/PageLayout';
 import { EmptyState, Notice, StatTile, StatusBadge } from './moduleAtoms';
 import TombolBatalSetuju from './TombolBatalSetuju';
+import TanggalTransaksiIsian, { tanggalAwal } from './TanggalTransaksiIsian';
 import { toast } from 'sonner';
 import PaginationLite, { useClientPagination } from '@/components/ui/pagination-lite';
 import { formatRupiah, formatDateID } from '@/lib/format';
@@ -100,6 +101,8 @@ async function ambilSemuaKlaim(params, headers) {
 // ─── Form klaim baru (popup panjang) ─────────────────────────────────────────
 function ClaimForm({ token, onClose, onSaved }) {
   const [title, setTitle] = useState('');
+  // 30 Nov 2026 (B6a): tanggal nota = tanggal jurnal klaim (nota November yang dicairkan Desember tetap beban November)
+  const [tanggal, setTanggal] = useState(tanggalAwal());
   const [items, setItems] = useState([{ date: '', category: '', amount: '', notes: '', receipt_url: '' }]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -152,6 +155,7 @@ function ClaimForm({ token, onClose, onSaved }) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title,
+          tanggal_transaksi: tanggal,
           ...docNumberPayload(numPolicy, 'claim_number', claimNumber),
           items: validItems.map(it => ({ ...it, amount: parseFloat(it.amount) })),
         }),
@@ -175,6 +179,9 @@ function ClaimForm({ token, onClose, onSaved }) {
       <DocNumberField
         policy={numPolicy} value={claimNumber} onChange={setClaimNumber}
         testId="claim-docnum" label="Nomor klaim" />
+
+      <TanggalTransaksiIsian value={tanggal} onChange={setTanggal} testId="claim-tanggal-transaksi"
+        petunjuk="Isi tanggal nota bila dicatat setelah hari itu. Bulan yang sudah ditutup tidak bisa dipilih." />
 
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
@@ -264,6 +271,7 @@ function PayForm({ claim, token, onClose, aksi }) {
   const { accounts, loaded: accLoaded } = usePaymentCashAccounts(token);
   const [payAccount, setPayAccount] = useState('');
   const [payDate, setPayDate] = useState(todayWIB());
+  const [tanggal, setTanggal] = useState(tanggalAwal(claim.tanggal_transaksi));
   const [saving, setSaving] = useState(false);
   const doAction = async (endpoint, body) => {
     setSaving(true);
@@ -275,7 +283,8 @@ function PayForm({ claim, token, onClose, aksi }) {
     <FormPopup open onClose={onClose} ukuran="pendek" testId="claim-pay-form"
       judul={`Bayar klaim ${claim.claim_number || ''}`}
       keterangan={`${fmt(claim.total_amount)} untuk ${claim.employee_name || 'karyawan'}. Jurnal dibuat otomatis.`}
-      onSimpan={() => doAction('disburse', { payment_method: 'transfer', bank_account_id: payAccount, payment_date: payDate })}
+      onSimpan={() => doAction('disburse', { payment_method: 'transfer', bank_account_id: payAccount, payment_date: payDate,
+        tanggal_transaksi: tanggal })}
       labelSimpan="Bayar & catat jurnal" menyimpan={saving} bisaSimpan={!!payAccount && !!payDate}>
       <div data-testid="claim-pay-source" className="space-y-4">
         <Isian label="Rekening sumber" wajib>
@@ -285,6 +294,8 @@ function PayForm({ claim, token, onClose, aksi }) {
         <Isian label="Tanggal bayar" wajib>
           <DatePicker value={payDate} onChange={setPayDate} bolehKosong={false} testId="claim-pay-date" />
         </Isian>
+        <TanggalTransaksiIsian value={tanggal} onChange={setTanggal} testId="claim-pay-tanggal-transaksi"
+          petunjuk="Beban klaim dicatat pada tanggal nota ini; uang keluar dicatat pada tanggal bayar. Bulan yang sudah ditutup tidak bisa dipilih." />
       </div>
     </FormPopup>
   );
@@ -341,6 +352,7 @@ function ClaimDetail({ claim, user, onClose, aksi, onApprove, onPay, muatUlang }
         <BarisDetail label="Karyawan">{claim.employee_name}{claim.employee_dept ? ` · ${claim.employee_dept}` : ''}</BarisDetail>
         <BarisDetail label="Total"><span className="font-semibold tabular-nums">{fmt(claim.total_amount)}</span></BarisDetail>
         <BarisDetail label="Dibuat">{fmtDate(claim.created_at)}</BarisDetail>
+        {claim.tanggal_transaksi && <BarisDetail label="Tanggal transaksi">{formatTanggalID(claim.tanggal_transaksi)}</BarisDetail>}
         {claim.gl_je_number && (
           <BarisDetail label="Jurnal">
             <span className="tabular-nums">{claim.gl_je_number}</span>

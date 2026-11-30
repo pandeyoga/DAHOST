@@ -16,7 +16,7 @@ import TabelData from '@/components/ui/tabel-data';
 import TombolUnduh from '@/components/ui/tombol-unduh';
 import FormPopup, { Isian } from '@/components/ui/form-popup';
 import DetailPopup, { BarisDetail } from '@/components/ui/detail-popup';
-import DatePicker from '@/components/ui/date-picker';
+import DatePicker, { formatTanggalID } from '@/components/ui/date-picker';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import {
   ArrowDownToLine, Plus, Eye, CheckCircle, Trash2,
@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { Combobox } from './Combobox';
 import PageLayout from './layout/PageLayout';
+import TanggalTransaksiIsian, { tanggalAwal } from './TanggalTransaksiIsian';
 import { EmptyState, Notice, StatusBadge } from './moduleAtoms';
 // Sprint A.1: UniversalScanner SSOT
 import UniversalScanner from './scanner/UniversalScanner';
@@ -106,6 +107,8 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
   // Lokasi tujuan yang dipilih saat konfirmasi penerimaan (GR dari PO lahir
   // tanpa lokasi — kalau tidak ditanyakan di sini, stok mendarat di lokasi kosong).
   const [detailLocationId, setDetailLocationId] = useState('');
+  // 30 Nov 2026 (B6a): tanggal terima asli — jurnal persediaan & hutang otomatis mengikuti tanggal ini
+  const [detailTanggal, setDetailTanggal] = useState(tanggalAwal());
   const [receiveResult, setReceiveResult] = useState(null);
   const [missingRolls, setMissingRolls] = useState([]);
   // Jumlah SEMUA baris kain tanpa gulungan (field `total` server) — daftar hanya memuat 50 contoh.
@@ -163,6 +166,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
     location_id: '', location_name: '', notes: '',
     // Sprint 2.1: PO fields
     po_id: '', po_number: '',
+    tanggal_transaksi: '',   // '' = tidak dipilih → tidak disimpan; tanggal terima ditentukan saat konfirmasi
     items: [EMPTY_ITEM()]
   });
 
@@ -236,6 +240,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
     setShowDetail(receipt);
     setDetailItems((receipt.items || []).map(it => ({ ...it, rolls: (it.rolls || []).map(l => ({ ...l })) })));
     setDetailLocationId(receipt.location_id || '');
+    setDetailTanggal(tanggalAwal(receipt.tanggal_transaksi));
   };
   const updateDetailItem = (idx, patch) => setDetailItems(items =>
     items.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -362,7 +367,9 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
           : [];
         return out;
       });
-      const payload = { ...form, items, location_name: loc?.name || form.location_name };
+      const { tanggal_transaksi: tglDipilih, ...isian } = form;
+      const payload = { ...isian, items, location_name: loc?.name || form.location_name,
+        ...(tglDipilih ? { tanggal_transaksi: tglDipilih } : {}) };
       const res = await fetch('/api/wms/legacy/receiving', { method: 'POST', headers, body: JSON.stringify(payload) });
       if (res.ok) {
         const saved = await res.json().catch(() => ({}));
@@ -453,6 +460,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
           items,
           location_id: detailLocationId || receipt.location_id || '',
           location_name: locPick ? `${locPick.code} - ${locPick.name}` : (receipt.location_name || ''),
+          tanggal_transaksi: detailTanggal,
         }),
       });
       if (res.ok) {
@@ -531,7 +539,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
 
   const resetForm = () => setForm({
     source_type: 'supplier', source_ref: '', supplier_name: '',
-    location_id: '', location_name: '', notes: '',
+    location_id: '', location_name: '', notes: '', tanggal_transaksi: '',
     items: [EMPTY_ITEM()]
   });
 
@@ -814,6 +822,8 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
               data-testid="gr-location-select"
             />
           </Isian>
+          <TanggalTransaksiIsian value={form.tanggal_transaksi || tanggalAwal()} testId="gr-tanggal-transaksi"
+            onChange={(v) => setForm(f => ({ ...f, tanggal_transaksi: v }))} />
         </div>
 
         {/* Baris barang — Enter di isian baris tidak menyimpan seluruh penerimaan */}
@@ -988,6 +998,9 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
             <BarisDetail label="Referensi">{showDetail.source_ref || '—'}</BarisDetail>
             <BarisDetail label="Lokasi">{showDetail.location_name || '—'}</BarisDetail>
             <BarisDetail label="Tanggal">{fmtDate(showDetail.created_at)}</BarisDetail>
+            {!isDraft && showDetail.tanggal_transaksi && (
+              <BarisDetail label="Tanggal transaksi">{formatTanggalID(showDetail.tanggal_transaksi)}</BarisDetail>
+            )}
           </dl>
 
           {/* FASE 6: banner karantina bila ada qty reject yang ditahan */}
@@ -1024,6 +1037,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
                   data-testid="gr-detail-location-select"
                 />
               </Isian>
+              <TanggalTransaksiIsian value={detailTanggal} onChange={setDetailTanggal} testId="gr-detail-tanggal-transaksi" />
               {/* Jalan cepat untuk kasus paling umum: barang datang lengkap sesuai PO. */}
               <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant="outline"
