@@ -59,3 +59,14 @@ it('label bulan gaji untuk versi', () => {
   expect(labelBulanGaji(null)).toBe('semua periode');
   expect(labelBulanGaji('2026-12')).toBe('gaji Desember 2026');
 });
+
+it('teks versi tersimpan mudah dibaca (tinjauan layar produksi 30 Nov)', () => {
+  // eslint-disable-next-line global-require
+  const { teksVersi } = require('../aturanKehadiran');
+  expect(teksVersi([{ berlaku_mulai: null, berlaku_sekarang: true }]))
+    .toBe('1 versi tersimpan · berlaku untuk semua periode');
+  expect(teksVersi([{ berlaku_mulai: null }, { berlaku_mulai: '2026-12', berlaku_sekarang: true }]))
+    .toBe('2 versi tersimpan · yang berlaku sekarang mulai gaji Desember 2026');
+  expect(teksVersi([{ berlaku_mulai: '2027-01' }])).toBe('1 versi tersimpan');
+  expect(teksVersi([])).toBe('');
+});
