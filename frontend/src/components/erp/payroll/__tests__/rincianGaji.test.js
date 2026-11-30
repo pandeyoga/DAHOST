@@ -74,3 +74,14 @@ test('alasan keputusan HR tampil di rincian hari', () => {
   expect(d['Keputusan HR']).toBe('Dibayar');
   expect(d['Alasan keputusan HR']).toBe('Disuruh atasan');
 });
+
+test('peringatan run: per orang untuk HR, per jenis tanpa nama untuk Finance/Accounting', () => {
+  // eslint-disable-next-line global-require
+  const { teksPeringatan, jumlahPeringatan } = require('../rincianGaji');
+  expect(teksPeringatan({ employee_name: 'Ani', message: 'Lembur tanpa tarif' })).toEqual({ siapa: 'Ani', pesan: 'Lembur tanpa tarif' });
+  expect(teksPeringatan({ type: 'overtime_rate_zero', jumlah: 3, message: 'Lembur tanpa tarif' }))
+    .toEqual({ siapa: '3 staf', pesan: 'Lembur tanpa tarif' });
+  expect(jumlahPeringatan([{ employee_name: 'Ani' }, { employee_name: 'Budi' }])).toBe(2);
+  expect(jumlahPeringatan([{ jumlah: 3 }, { jumlah: 2 }])).toBe(5);
+  expect(jumlahPeringatan(undefined)).toBe(0);
+});
