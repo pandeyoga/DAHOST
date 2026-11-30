@@ -2027,6 +2027,14 @@
    "/api/rahaza/periods/policy"
   ],
   [
+   "GET",
+   "/api/rahaza/periods/x/daftar-periksa"
+  ],
+  [
+   "PUT",
+   "/api/rahaza/periods/x/daftar-periksa/divisi/x"
+  ],
+  [
    "POST",
    "/api/rahaza/periods/x/x"
   ],

@@ -9,6 +9,12 @@ Collection: rahaza_periods
 
 Tahap 8 (dua CV): periode dikunci per (CV, kode periode). CV dibaca dari query/body/header X-CV
 (core.entities.entity_from_request); dokumen lama tanpa entity = DA.
+
+30 Nov 2026 (owner B9a): daftar periksa tutup buku per (CV, bulan) — `GET /{kode}/daftar-periksa` (aturan di
+core.tutup_buku, fakta di core.tutup_buku_fakta) + tanda "laporan + bukti diterima" per divisi
+(`PUT /{kode}/daftar-periksa/divisi/{divisi}`, koleksi finance_tutup_buku_serah). Tutup periode yang daftarnya belum
+lengkap tetap boleh, tetapi wajib `alasan`; alasan + butir yang belum beres disimpan di periode (`close_reason`,
+`close_incomplete`) dan di riwayatnya (`history`: tutup / buka / kunci).
 """
 from fastapi import APIRouter, Request, HTTPException
 from database import get_db
@@ -135,19 +141,92 @@ def _per_key(per: dict) -> dict:
     return {"_id": per["_id"]} if "_id" in per else {"id": per.get("id")}
 
 
-async def _period_entity(request: Request) -> str:
+async def _body(request: Request) -> dict:
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001 (tanpa body)
         body = None
-    return entity_from_request(request, body if isinstance(body, dict) else None)
+    return body if isinstance(body, dict) else {}
+
+
+async def _period_entity(request: Request) -> str:
+    return entity_from_request(request, await _body(request))
+
+
+def _jejak(aksi: str, user: dict, **lain) -> dict:
+    """Satu baris riwayat periode (tutup / buka / kunci) — ditampilkan di daftar periksa layar Tutup buku."""
+    return {"aksi": aksi, "pada": _now(), "oleh": user.get("id"), "oleh_nama": user.get("name", ""), **lain}
+
+
+ALASAN_MIN = 5
+
+
+@router.get("/{period_code}/daftar-periksa")
+async def daftar_periksa(period_code: str, request: Request):
+    """Daftar periksa tutup buku satu bulan untuk CV terpilih (dihitung saat dibaca)."""
+    await require_auth(request)
+    from core import tutup_buku as tb
+    from core.tutup_buku_fakta import daftar_periksa as _daftar
+    from utils.waktu import today_wib
+    ent = entity_from_request(request, allow_all=True)
+    if ent == ent_mod.ALL:
+        raise HTTPException(400, "Daftar periksa tutup buku dibuat per CV. Pilih CV Dewi Aditya atau CV Sukma.")
+    try:
+        tb.rentang(period_code)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return serialize_doc(await _daftar(get_db(), period_code, ent, today_wib()))
+
+
+@router.put("/{period_code}/daftar-periksa/divisi/{divisi}")
+async def tandai_divisi(period_code: str, divisi: str, request: Request):
+    """Accounting menandai laporan + bukti satu divisi sudah diterima (atau membatalkan tandanya). Siapa & kapan
+    disimpan; setiap perubahan masuk `riwayat`."""
+    user = await _require_fin_mgr(request)
+    from core import tutup_buku as tb
+    body = await _body(request)
+    ent = entity_from_request(request, body)
+    if divisi not in tb.LABEL_DIVISI:
+        raise HTTPException(400, f"Divisi '{divisi}' tidak dikenal. Pilih: {', '.join(tb.LABEL_DIVISI.values())}.")
+    try:
+        tb.rentang(period_code)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    db = get_db()
+    per = await db.rahaza_periods.find_one({"period_code": period_code, **entity_match(ent)}, {"_id": 0, "status": 1})
+    if not per:
+        raise HTTPException(404, "Periode tidak ditemukan.")
+    if per.get("status") == "locked":
+        raise HTTPException(409, "Periode ini sudah dikunci final — daftar periksanya tidak bisa diubah lagi.")
+    # 30 Nov 2026 (review): tiga status — diterima · tidak_berlaku (mis. Marketing di CV Sukma) · belum (batal tanda).
+    # Pemanggil lama mengirim `diterima` (bool).
+    status = body.get("status") if "status" in body else (tb.DITERIMA if body.get("diterima") else tb.BELUM_SERAH)
+    if status not in tb.STATUS_SERAH:
+        raise HTTPException(400, "Status tanda tidak dikenal. Pilih: diterima, tidak berlaku, atau belum.")
+    catatan = str(body.get("catatan") or "").strip()[:500]
+    now = _now()
+    kunci = {"entity": ent, "period_code": period_code, "divisi": divisi}
+    await db.finance_tutup_buku_serah.update_one(kunci, {
+        "$set": {"status": status, "diterima": status == tb.DITERIMA, "catatan": catatan, "dicatat_oleh": user.get("id"),
+                 "dicatat_oleh_nama": user.get("name", ""), "dicatat_pada": now},
+        "$setOnInsert": {"id": str(uuid.uuid4()), "dibuat_pada": now},
+        "$push": {"riwayat": {"status": status, "diterima": status == tb.DITERIMA, "catatan": catatan,
+                              "oleh": user.get("id"), "oleh_nama": user.get("name", ""), "pada": now}},
+    }, upsert=True)
+    label = tb.LABEL_DIVISI[divisi]
+    teks = {tb.DITERIMA: "diterima", tb.TIDAK_BERLAKU: "tidak berlaku", tb.BELUM_SERAH: "tanda dibatalkan"}[status]
+    await log_activity(user["id"], user.get("name", ""), "tutup_buku_serah_bukti", "periods",
+                       f"{ent} {period_code} {label}: {teks}")
+    doc = await db.finance_tutup_buku_serah.find_one(kunci, {"_id": 0, "riwayat": 0})
+    return serialize_doc({"ok": True, "divisi": {**(doc or {}), "kode": divisi, "label": label}})
 
 
 @router.post("/{period_code}/close")
 async def close_period(period_code: str, request: Request):
     user = await _require_fin_mgr(request)
     db = get_db()
-    ent = await _period_entity(request)
+    body = await _body(request)
+    ent = entity_from_request(request, body)
     per = await db.rahaza_periods.find_one({"period_code": period_code, **entity_match(ent)})
     if not per:
         raise HTTPException(404, "Periode tidak ditemukan.")
@@ -157,17 +236,33 @@ async def close_period(period_code: str, request: Request):
     err = period_not_ended_error(period_code, today_wib(), "Tutup periode")
     if err:
         raise HTTPException(400, err)
+    # 30 Nov 2026 (owner B9a): daftar periksa belum lengkap → tetap boleh ditutup, tetapi WAJIB alasan.
+    from core import tutup_buku as tb
+    from core.tutup_buku_fakta import daftar_periksa as _daftar
+    dp = await _daftar(db, period_code, ent, today_wib())
+    alasan = str(body.get("alasan") or "").strip()[:1000]
+    if not dp["lengkap"] and len(alasan) < ALASAN_MIN:
+        r = dp["ringkas"]
+        raise HTTPException(400, (
+            f"Daftar periksa {tb.label_bulan(period_code)} belum lengkap ({r['periksa_belum']} pemeriksaan belum beres, "
+            f"{r['divisi_total'] - r['divisi_beres']} divisi belum menyerahkan bukti). Tulis alasan menutup periode "
+            "ini (paling sedikit 5 huruf)."))
     # check draft journals in this period: warn but allow
     drafts = await db.rahaza_journal_entries.count_documents({"date": {"$regex": f"^{period_code}"}, "status": "draft",
                                                               **entity_match(ent)})
+    belum = [] if dp["lengkap"] else dp["kurang"]
     res = await db.rahaza_periods.update_one(
         {**_per_key(per), "status": per["status"]},   # 2026-11-06 (pola P9); Tahap 8: dokumen CV ini
-        {"$set": {"status": "closed", "closed_at": _now(), "closed_by": user["id"], "closed_by_name": user.get("name", "")}},
+        {"$set": {"status": "closed", "closed_at": _now(), "closed_by": user["id"], "closed_by_name": user.get("name", ""),
+                  "close_reason": alasan or None, "close_incomplete": belum},
+         "$push": {"history": _jejak("tutup", user, alasan=alasan or None, lengkap=dp["lengkap"], belum=belum)}},
     )
     if not res.matched_count:
         raise HTTPException(409, "Status periode ini baru saja diubah pengguna lain — muat ulang halaman.")
-    await log_activity(user["id"], user.get("name", ""), "close_period", "periods", f"{ent} {period_code}")
-    return {"ok": True, "period_code": period_code, "entity": ent, "status": "closed", "draft_journals_left": drafts}
+    await log_activity(user["id"], user.get("name", ""), "close_period", "periods",
+                       f"{ent} {period_code}" + ("" if dp["lengkap"] else f" — daftar periksa belum lengkap: {alasan}"))
+    return {"ok": True, "period_code": period_code, "entity": ent, "status": "closed", "draft_journals_left": drafts,
+            "daftar_periksa_lengkap": dp["lengkap"], "alasan": alasan or None}
 
 
 @router.post("/{period_code}/reopen")
@@ -186,7 +281,8 @@ async def reopen_period(period_code: str, request: Request):
     # periode yang baru saja DIKUNCI (kunci final audit jebol).
     res = await db.rahaza_periods.update_one(
         {**_per_key(per), "status": "closed"},
-        {"$set": {"status": "open", "closed_at": None, "closed_by": None}},
+        {"$set": {"status": "open", "closed_at": None, "closed_by": None, "close_reason": None, "close_incomplete": []},
+         "$push": {"history": _jejak("buka", user)}},
     )
     if not res.matched_count:
         raise HTTPException(409, "Status periode ini baru saja diubah pengguna lain — muat ulang halaman.")
@@ -217,7 +313,8 @@ async def lock_period(period_code: str, request: Request):
         raise HTTPException(400, err)
     res = await db.rahaza_periods.update_one(
         {**_per_key(per), "status": "closed"},   # 2026-11-06 (pola P9); Tahap 8: dokumen CV ini
-        {"$set": {"status": "locked", "locked_at": _now(), "locked_by": user["id"], "locked_by_name": user.get("name", "")}},
+        {"$set": {"status": "locked", "locked_at": _now(), "locked_by": user["id"], "locked_by_name": user.get("name", "")},
+         "$push": {"history": _jejak("kunci", user)}},
     )
     if not res.matched_count:
         raise HTTPException(409, "Status periode ini baru saja diubah pengguna lain — muat ulang halaman.")
