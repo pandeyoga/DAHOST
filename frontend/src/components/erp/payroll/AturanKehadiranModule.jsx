@@ -26,7 +26,7 @@ import { Notice } from '../moduleAtoms';
 import ContohHitungPanel from './ContohHitungPanel';
 import DampakAturanPanel from './DampakAturanPanel';
 import {
-  BARIS, LABEL_BARIS, PILIHAN_POTONG, PILIHAN_TELAT, PILIHAN_TINDAKAN, daftarBulanGaji, labelBulanGaji,
+  BARIS, LABEL_BARIS, PILIHAN_POTONG, PILIHAN_TELAT, PILIHAN_TINDAKAN, daftarBulanGaji, teksVersi,
 } from './aturanKehadiran';
 
 const API = process.env.REACT_APP_BACKEND_URL || '';
@@ -47,6 +47,9 @@ function Pilih({ value, onChange, pilihan, label, disabled, testId }) {
 }
 
 const GRID_KEJADIAN = 'grid grid-cols-1 items-start gap-2 sm:grid-cols-[minmax(0,1.15fr)_repeat(3,minmax(0,1fr))]';
+// Di HP judul kolom tabel tersembunyi dan tiga pilihan bertumpuk — tiap pilihan diberi judulnya sendiri
+// (tinjauan layar produksi 30 Nov: "Hilang" dan "Hangus" tidak bisa dibedakan tanpa judul).
+const JudulHp = ({ children }) => <span className="text-xs font-medium text-muted-foreground sm:hidden">{children}</span>;
 const LABEL_SINGKAT = {
   alpa: 'Alpa', izin_tanpa_bukti: 'Izin tanpa bukti', izin_dengan_bukti: 'Izin dengan bukti',
   sakit_tanpa_surat: 'Sakit tanpa surat', sakit_dengan_surat: 'Sakit dengan surat', cuti_dibayar: 'Cuti dibayar',
@@ -192,7 +195,7 @@ export default function AturanKehadiranModule({ token }) {
       </div>
       {versi.length > 0 && (
         <span className="text-sm text-muted-foreground" data-testid="ak-versi">
-          {versi.length} versi tersimpan · berlaku sekarang mulai {labelBulanGaji(versi.find((v) => v.berlaku_sekarang)?.berlaku_mulai)}
+          {teksVersi(versi)}
         </span>
       )}
     </div>
@@ -328,6 +331,7 @@ export default function AturanKehadiranModule({ token }) {
                       {KETERANGAN_BARIS[b] && <p className="text-xs text-muted-foreground">{KETERANGAN_BARIS[b]}</p>}
                     </div>
                     <div className="flex min-w-0 flex-col gap-1">
+                      <JudulHp>Potong gaji</JudulHp>
                       <Pilih label={`Potong gaji: ${LABEL_BARIS[b]}`} value={r.potong} pilihan={PILIHAN_POTONG} disabled={nonaktif}
                         onChange={(v) => setBaris(b, 'potong', v)} />
                       {r.potong === 'rp' && (
@@ -335,11 +339,13 @@ export default function AturanKehadiranModule({ token }) {
                           onChange={(e) => setBaris(b, 'rp', Number(e.target.value || 0))} />
                       )}
                     </div>
-                    <div className="min-w-0">
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <JudulHp>Uang harian</JudulHp>
                       <Pilih label={`Uang harian: ${LABEL_BARIS[b]}`} value={r.uang_harian} disabled={nonaktif}
                         pilihan={[['hilang', 'Hilang'], ['dibayar', 'Dibayar']]} onChange={(v) => setBaris(b, 'uang_harian', v)} />
                     </div>
                     <div className="flex min-w-0 flex-col gap-1">
+                      <JudulHp>Bonus kehadiran</JudulHp>
                       <Pilih label={`Bonus kehadiran: ${LABEL_BARIS[b]}`} value={r.bonus} disabled={nonaktif}
                         pilihan={[['tetap', 'Tetap'], ['hangus', 'Hangus']]} onChange={(v) => setBaris(b, 'bonus', v)} />
                       {r.bonus === 'hangus' && (
@@ -356,8 +362,11 @@ export default function AturanKehadiranModule({ token }) {
                   <p className="text-xs text-muted-foreground">Potongan diatur di kartu Terlambat</p>
                 </div>
                 <span className="hidden text-sm text-muted-foreground sm:block">—</span>
-                <span className="hidden text-sm text-muted-foreground sm:block">Dibayar</span>
+                <p className="text-sm text-muted-foreground">
+                  <span className="sm:hidden">Uang harian: </span>Dibayar
+                </p>
                 <div className="flex min-w-0 flex-col gap-1">
+                  <JudulHp>Bonus kehadiran</JudulHp>
                   <Pilih label="Bonus kehadiran: terlambat" value={tb.bonus} disabled={nonaktif}
                     pilihan={[['tetap', 'Tetap'], ['hangus', 'Hangus']]} onChange={(v) => ubah((x) => { x.terlambat_bonus.bonus = v; })} />
                   {tb.bonus === 'hangus' && (

@@ -123,3 +123,14 @@ export function labelBulanGaji(kode) {
   const m = Number(String(kode).slice(5, 7));
   return m >= 1 && m <= 12 ? `gaji ${NAMA[m - 1]} ${String(kode).slice(0, 4)}` : String(kode);
 }
+
+/** Keterangan di samping pilihan kelompok: jumlah versi + versi yang berlaku sekarang. */
+export function teksVersi(versi = []) {
+  if (!versi.length) return '';
+  const awal = `${versi.length} versi tersimpan`;
+  const kini = versi.find((v) => v.berlaku_sekarang);
+  if (!kini) return awal;
+  return kini.berlaku_mulai
+    ? `${awal} · yang berlaku sekarang mulai ${labelBulanGaji(kini.berlaku_mulai)}`
+    : `${awal} · berlaku untuk semua periode`;
+}
