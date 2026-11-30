@@ -289,7 +289,8 @@ def test_periode_per_cv(db):
     assert "sudah closed" in run(rp._ensure_period_open(db, d, entity="DA"))
     assert run(rp._ensure_period_open(db, d, entity="SMU")) is None
     code = f"{y}-06"
-    out = run(rper.close_period(code, Req(headers={"X-CV": "SMU"})))
+    # 30 Nov 2026 (owner B9a): daftar periksa belum lengkap → tutup tetap boleh dengan alasan
+    out = run(rper.close_period(code, Req({"alasan": "uji periode per CV"}, headers={"X-CV": "SMU"})))
     assert out["entity"] == "SMU" and out["status"] == "closed"
     assert "CV Sukma" in run(rp._ensure_period_open(db, d, entity="SMU"))
     run(rper.reopen_period(code, Req(headers={"X-CV": "SMU"})))

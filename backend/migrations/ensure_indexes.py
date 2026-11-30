@@ -278,6 +278,9 @@ async def create_indexes():
                                              name="uniq_entity_period")
         await db.rahaza_periods.create_index("period_code")
         await db.rahaza_periods.create_index("year")
+        # 30 Nov 2026 (owner B9a): tanda serah bukti divisi — satu dokumen per (CV, bulan, divisi); upsert aman klik ganda.
+        await db.finance_tutup_buku_serah.create_index([("entity", 1), ("period_code", 1), ("divisi", 1)], unique=True,
+                                                       name="uniq_entity_period_divisi")
 
         # Rahaza Accounting Core (Phase F2 — Auto-posting)
         await db.rahaza_posting_profiles.create_index("event_type", unique=True)

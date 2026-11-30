@@ -161,16 +161,21 @@ async def _todo(db, today: date, ar: dict, ap: dict, entity: str = DA) -> list[d
     add("je_draft", await db.rahaza_journal_entries.count_documents({"status": "draft", **entity_match(entity)}),
         "jurnal masih draf", "fin-journal-hub", "list", level="info")
     # rekonsiliasi bank bulan lalu: rekening bank aktif yang belum punya sesi disetujui
-    banks = [a async for a in db.rahaza_cash_accounts.find({"type": "bank", "active": {"$ne": False}, **entity_match(entity)},
-                                                          {"_id": 0, "id": 1})]
+    # (30 Nov 2026: aturannya satu dengan daftar periksa tutup buku — core.tutup_buku_fakta.rekening_bank)
+    from core.tutup_buku_fakta import pengingat as _pengingat_tutup_buku, rekening_bank
+    banks = await rekening_bank(db, last_period, entity)
     if banks:
-        done = set(await db.bank_recon_sessions.distinct(
-            "cash_account_id", {"period": last_period, "status": "approved"}))
-        add("recon", len([b for b in banks if b["id"] not in done]),
+        add("recon", len([b for b in banks if not b["selesai"]]),
             f"rekening bank belum direkonsiliasi untuk {last_period}", "fin-bank-recon", level="info")
-    add("period", await db.rahaza_periods.count_documents({"status": "open", "period_code": {"$lte": last_period},
+    # 30 Nov 2026 (owner B9a): sejak tanggal 1 sampai periode bulan lalu ditutup → pengingat daftar periksa tutup buku
+    # (target serah bukti divisi tgl 1, tutup tgl 5). Periode lebih lama yang masih terbuka tetap satu baris sendiri.
+    try:
+        items.extend(await _pengingat_tutup_buku(db, today, entity))
+    except Exception:  # noqa: BLE001 — Beranda tetap tampil
+        log.exception("pengingat tutup buku gagal")
+    add("period", await db.rahaza_periods.count_documents({"status": "open", "period_code": {"$lt": last_period},
                                                            **entity_match(entity)}),
-        f"periode sampai {last_period} belum ditutup", "fin-acctg-adjust-hub", "periods", level="info")
+        f"periode sebelum {last_period} belum ditutup", "fin-acctg-adjust-hub", "periods", level="info")
     order = {"danger": 0, "warning": 1, "info": 2}
     items.sort(key=lambda x: order.get(x["level"], 3))
     return items

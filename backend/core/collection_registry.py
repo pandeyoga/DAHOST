@@ -768,6 +768,11 @@ _TRANSAKSI += " rahaza_ap_advances "
 REGISTRY.update({"rahaza_payroll_rule_groups": "hr", "rahaza_payroll_rule_sets": "hr"})
 _KONFIGURASI += " rahaza_payroll_rule_groups rahaza_payroll_rule_sets "
 # ── akhir aturan kehadiran ──
+# 2026-11-30 — Keuangan › Tutup buku: tanda "laporan + bukti diterima" per (CV, bulan, divisi) — `core.tutup_buku`.
+# Keputusan Keuangan seperti status periode (`rahaza_periods`) ⇒ konfigurasi, bertahan saat cutoff.
+REGISTRY.update({"finance_tutup_buku_serah": "finance"})
+_KONFIGURASI += " finance_tutup_buku_serah "
+# ── akhir daftar periksa tutup buku ──
 
 
 def _kind_table() -> dict[str, str]:
@@ -869,7 +874,8 @@ DERIVED_FIELDS: tuple[dict, ...] = (
      "keep": ["ap_invoice_id", "ap_invoice_number", "opening_accumulated_depr"],
      "alasan": "Aset = master. Tautan faktur perolehan & jadwal penyusutan dibiarkan sebagai riwayat; "
                "harga perolehan & akumulasi penyusutan per cutoff masuk jurnal pembukaan."},
-    {"collection": "rahaza_periods", "keep": ["status", "closed_at", "locked_at"],
+    {"collection": "rahaza_periods", "keep": ["status", "closed_at", "locked_at", "close_reason", "close_incomplete",
+                                              "history"],
      "alasan": "Status buka/tutup periode akuntansi adalah keputusan Keuangan, bukan transaksi."},
     {"collection": "users", "keep": ["last_login_at", "password"],
      "alasan": "Semua pengguna & sandinya tetap (master)."},

@@ -575,7 +575,8 @@ def test_endpoint_tutup_kunci_periode_dan_tutup_tahun(db, monkeypatch):
     with pytest.raises(HTTPException) as e:
         run(per.close_period("2026-11", FakeRequest()))
     assert e.value.status_code == 400
-    assert run(per.close_period("2026-10", FakeRequest()))["status"] == "closed"
+    # 30 Nov 2026 (owner B9a): daftar periksa belum lengkap → tutup tetap boleh dengan alasan
+    assert run(per.close_period("2026-10", FakeRequest({"alasan": "uji tutup periode"})))["status"] == "closed"
     with pytest.raises(HTTPException) as e:   # data lama: Desember masa depan sudah closed → tetap tak bisa di-lock
         run(per.lock_period("2026-12", FakeRequest()))
     assert e.value.status_code == 400
