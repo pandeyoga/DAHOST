@@ -171,6 +171,8 @@ class ClaimCreate(BaseModel):
     notes: Optional[str] = ''
     # SESI #27 — nomor ketikan staf (HANYA dipakai bila kebijakan = MANUAL).
     claim_number: Optional[str] = ''
+    # 30 Nov 2026 (B6a): tanggal transaksi asli (tanggal nota) = tanggal jurnal klaim; kosong = hari ini WIB
+    tanggal_transaksi: Optional[str] = ''
 
 
 class ClaimUpdate(BaseModel):
@@ -180,6 +182,7 @@ class ClaimUpdate(BaseModel):
     gl_debit_code: Optional[str] = None
     bank_account_id: Optional[str] = None
     notes: Optional[str] = None
+    tanggal_transaksi: Optional[str] = None
 
 
 class ApprovePayload(BaseModel):
@@ -194,7 +197,15 @@ class DisbursePayload(BaseModel):
     bank_account_id: Optional[str] = ''
     payment_method: Optional[str] = 'transfer'
     note: Optional[str] = ''
-    payment_date: Optional[str] = ''   # 2026-11-02 (P5 butir 7): tanggal cair (YYYY-MM-DD, WIB) = tanggal jurnal
+    payment_date: Optional[str] = ''   # 2026-11-02 (P5 butir 7): tanggal cair (YYYY-MM-DD, WIB) — dicatat `paid_date`
+    # 30 Nov 2026 (B6a): tanggal jurnal = tanggal transaksi asli klaim (tanggal nota); Keuangan boleh menggantinya di sini
+    tanggal_transaksi: Optional[str] = ''
+
+
+async def _tanggal_transaksi(db, nilai, bawaan=None):
+    """Satu aturan tanggal transaksi (`core.tanggal_transaksi`) — jurnal klaim biaya di buku DA."""
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    return await periksa_tanggal_transaksi(db, nilai, sumber='expense_claim', bawaan=bawaan)
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────────
@@ -206,6 +217,7 @@ async def create_claim(body: ClaimCreate, user: dict = Depends(require_auth)):
     emp = await db.rahaza_employees.find_one(
         {'$or': [{'id': user.get('id')}, {'email': user.get('email')}]}, {'_id': 0}
     )
+    tgl = await _tanggal_transaksi(db, body.tanggal_transaksi)      # 30 Nov 2026 (B6a), sebelum nomor terbit
     items = [it.model_dump() for it in (body.items or [])]
     total = _calc_total(items)
     claim_number = await _generate_claim_number(db, (body.claim_number or '').strip())
@@ -225,6 +237,7 @@ async def create_claim(body: ClaimCreate, user: dict = Depends(require_auth)):
         'gl_debit_code': body.gl_debit_code or '',
         'bank_account_id': body.bank_account_id or '',
         'notes': body.notes or '',
+        'tanggal_transaksi': tgl.isoformat(),
         'approval_note': '',
         'reject_reason': '',
         'submitted_at': None,
@@ -402,6 +415,8 @@ async def update_claim(claim_id: str, body: ClaimUpdate, user: dict = Depends(re
         upd['bank_account_id'] = body.bank_account_id
     if body.notes is not None:
         upd['notes'] = body.notes
+    if body.tanggal_transaksi:
+        upd['tanggal_transaksi'] = (await _tanggal_transaksi(db, body.tanggal_transaksi)).isoformat()
 
     await db.rahaza_expense_claims.update_one({'id': claim_id}, {'$set': upd})
     updated = await _get_claim_or_404(db, claim_id)
@@ -551,8 +566,13 @@ async def _disburse_claim_locked(db, claim_id: str, payload, user: dict):
         raise HTTPException(400, 'Total klaim 0, tidak bisa disburse')
 
     now = _now()
-    # 2026-11-02 (P5 butir 7): tanggal jurnal = tanggal cair yang diisi (WIB), bukan hari ini.
-    je_date = parse_ymd(payload.payment_date, field='tanggal pencairan klaim')
+    # 30 Nov 2026 (B6a, owner): BEBAN klaim ikut TANGGAL TRANSAKSI ASLI (tanggal nota) — nota November yang dicairkan
+    # Desember tetap beban November. Urutan: isian Keuangan saat cair → tanggal di klaim → tanggal cair (klaim lama
+    # sebelum fitur ini) → hari ini. Sisi BANK ikut tanggal cair (`paid_date`) supaya saldo bank = rekening koran.
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    paid_date = await periksa_tanggal_transaksi(db, parse_ymd(payload.payment_date, field='tanggal pencairan klaim'),
+                                                sumber='expense_claim', label='Tanggal bayar')
+    je_date = await _tanggal_transaksi(db, payload.tanggal_transaksi or doc.get('tanggal_transaksi'), bawaan=paid_date)
 
     # RC-05: posting WAJIB lewat engine rahaza_posting (idempoten, validasi COA/saldo/periode).
     # Default akun: Dr 6-3500 (Biaya Penggantian Klaim Karyawan) / Cr bank default profil 'expense'.
@@ -581,12 +601,14 @@ async def _disburse_claim_locked(db, claim_id: str, payload, user: dict):
         {'account_code': gl_debit_code, 'debit': amount, 'credit': 0, 'description': memo, 'cost_center_id': doc.get('cost_center_id', '')},
         {'account_code': credit_code, 'debit': 0, 'credit': amount, 'description': memo, 'cost_center_id': ''},
     ]
-    je_res = await _create_posted_je(
-        db, je_date, memo,
-        source_module='expense_claim',
-        source_ref=doc.get('claim_number') or claim_id,
-        lines_raw=lines, user=user,
-    )
+    # Bulan nota = bulan cair → satu jurnal bertanggal cair. Beda bulan → (a) tanggal nota: Dr beban / Cr hutang karyawan
+    # (2-1600) · (b) tanggal cair: Dr hutang karyawan / Cr bank (`core.tanggal_transaksi.posting_beban_dan_bayar`).
+    from core.tanggal_transaksi import AKUN_HUTANG_KARYAWAN, posting_beban_dan_bayar
+    from routes.rahaza_posting import _find_existing_je
+    je_res = await posting_beban_dan_bayar(
+        db, posting=_create_posted_je, cari=_find_existing_je, tgl_beban=je_date, tgl_bayar=paid_date, memo=memo,
+        source_module='expense_claim', source_ref=doc.get('claim_number') or claim_id, lines=lines,
+        akun_kas={credit_code}, perantara=AKUN_HUTANG_KARYAWAN, user=user)
     if not je_res.get('ok'):
         raise HTTPException(400, f"Posting GL gagal: {je_res.get('error')}")
     je_id = je_res['je_id']
@@ -604,6 +626,10 @@ async def _disburse_claim_locked(db, claim_id: str, payload, user: dict):
             'gl_je_id': je_id,
             'gl_je_number': je_number,
             'bank_account_id': bank_acc_id or doc.get('bank_account_id', ''),
+            'tanggal_transaksi': je_date.isoformat(),
+            'paid_date': paid_date.isoformat(),
+            **({'gl_je_bayar_id': je_res.get('je_bayar_id'), 'gl_je_bayar_number': je_res.get('je_bayar_number')}
+               if je_res.get('terpisah') else {}),
             'updated_at': now,
         }}
     )

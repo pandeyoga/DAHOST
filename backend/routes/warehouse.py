@@ -94,9 +94,13 @@ async def _record_material_movement(db, material_id: str, location_id: str, loca
                                      qty: float, unit: str, reference_type: str,
                                      reference_id: str, reference_number: str,
                                      notes: str, user: dict, unit_cost: float = 0.0,
-                                     material_name: str = None) -> dict:
-    """Record a rahaza_material_movement for audit trail + stock module."""
+                                     material_name: str = None, tanggal_transaksi: str = "") -> dict:
+    """Record a rahaza_material_movement for audit trail + stock module.
+
+    30 Nov 2026 (B6a): `tanggal_transaksi` = tanggal terima asli GR — jurnal persediaan (`post_inventory_receive`,
+    juga posting ulang dari mutasi) mengikuti tanggal ini, bukan jam mutasi dicatat."""
     doc = {
+        **({"tanggal_transaksi": tanggal_transaksi} if tanggal_transaksi else {}),
         "id": new_id(),
         "material_id": material_id,
         "material_name": material_name,
@@ -237,6 +241,11 @@ async def create_receiving(request: Request):
             .to_list(len(_mids) + 5), "Penerimaan Barang")
         if fg_err:
             raise HTTPException(400, fg_err)
+    # 30 Nov 2026 (B6a): tanggal terima asli (opsional saat dibuat; diperiksa lagi saat dikonfirmasi)
+    tgl = None
+    if body.get("tanggal_transaksi"):
+        from core.tanggal_transaksi import periksa_tanggal_transaksi
+        tgl = await periksa_tanggal_transaksi(db, body["tanggal_transaksi"], sumber="inventory_receive")
 
     # 2026-11-06 (Tahap 1): SATU pencacah nomor GR. Dulu layar ini memakai pencacah `gr_number`
     # sedangkan "Buat GR dari PO" memakai `gen_prefixed_number` — dua deret pada satu index unik
@@ -264,10 +273,11 @@ async def create_receiving(request: Request):
         # Sprint 2.1: Link to Purchase Order
         "po_id": po_id,
         "po_number": po_number,
+        **({"tanggal_transaksi": tgl.isoformat()} if tgl else {}),
         "created_at": now(),
         "updated_at": now(),
     }
-    
+
     for item in body.get("items", []):
         # BUG-guard (numeric bounds): reject negative qty/harga in receiving items.
         try:
@@ -371,6 +381,12 @@ async def update_receiving(receipt_id: str, request: Request):
         updates["items"] = body["items"]
     if "notes" in body:
         updates["notes"] = body["notes"]
+    # 30 Nov 2026 (B6a): tanggal terima asli boleh diubah selama draf; saat dikonfirmasi diperiksa di blok 'received'
+    receiving_now = body.get("status") == "received" and existing.get("status") != "received"
+    if body.get("tanggal_transaksi") and not receiving_now:
+        from core.tanggal_transaksi import periksa_tanggal_transaksi
+        updates["tanggal_transaksi"] = (await periksa_tanggal_transaksi(
+            db, body["tanggal_transaksi"], sumber="inventory_receive")).isoformat()
     # 2026-08-19 — LOKASI TUJUAN boleh ditetapkan saat KONFIRMASI. GR yang lahir
     # dari PO dibuat tanpa lokasi (`location_id: ""`), dan lokasi fisiknya baru
     # diketahui ketika barangnya benar-benar diletakkan. Tanpa ini, stok masuk ke
@@ -386,10 +402,20 @@ async def update_receiving(receipt_id: str, request: Request):
     # When transitioning to 'received', update BOTH ledgers:
     #   1. warehouse_stock (bin-level, used by put-away / dashboard)
     #   2. rahaza_material_stock (material-level, used by Material Issue / BOM)
-    if body.get("status") == "received" and existing.get("status") != "received":
+    if receiving_now:
         items_to_process = body.get("items") or existing.get("items", [])
         loc_name = body.get("location_name") or existing.get("location_name", "")
         loc_id   = body.get("location_id") or existing.get("location_id", "")
+        # ── 30 Nov 2026 (B6a, owner): TANGGAL TERIMA ASLI ───────────────────────
+        # Barang yang datang 28 Nov tetapi dikonfirmasi 1 Des dulu terjurnal Desember (selalu "sekarang"). Kini jurnal
+        # persediaan, koreksi nilai stok lama, aset tetap, dan hutang otomatis memakai tanggal terima ini (isian
+        # konfirmasi → tanggal tersimpan di draf → hari ini WIB). Bulan ditutup / masa depan ditolak SEBELUM stok
+        # disentuh. Urutan proses HPP rata-rata tidak berubah (tetap dihitung saat dikonfirmasi).
+        from core.tanggal_transaksi import periksa_tanggal_transaksi
+        tgl_terima = await periksa_tanggal_transaksi(
+            db, body.get("tanggal_transaksi") or existing.get("tanggal_transaksi"), sumber="inventory_receive")
+        tgl_iso = tgl_terima.isoformat()
+        updates["tanggal_transaksi"] = tgl_iso
 
         # ── PENJAGA (2026-08-19) — PENERIMAAN KOSONG DITOLAK ────────────────
         # Cacat yang dilaporkan pemilik & terbukti pada GR-00001: `expected_qty=100`
@@ -690,6 +716,7 @@ async def update_receiving(receipt_id: str, request: Request):
                             user,
                             unit_cost=gr_line_price(item),
                             material_name=pname,
+                            tanggal_transaksi=tgl_iso,
                         )
                     except Exception as e:
                         logger.error(f"GR movement log failed (material_id={material_id}): {e}")
@@ -732,7 +759,7 @@ async def update_receiving(receipt_id: str, request: Request):
                                 db, material_id=material_id, cost_result=res_cost, qty_in=net_qty,
                                 cost_in=cost_in, source_ref=f"gr:{receipt_id}:{item.get('id') or material_id}",
                                 memo=(f"Nilai ulang stok lama {pname or sku or material_id} oleh harga beli GR "
-                                      f"{existing.get('receipt_number', '')}"), user=user)
+                                      f"{existing.get('receipt_number', '')}"), user=user, je_date=tgl_terima)
                             if gap_je:
                                 item["wac_gap_je_number"] = gap_je.get("je_number")
                                 item["wac_gap_error"] = gap_je.get("error")
@@ -852,7 +879,8 @@ async def update_receiving(receipt_id: str, request: Request):
         
             # ── Phase 8A: Asset Capitalization (Auto-create Fixed Asset + GL Posting) ───
             try:
-                await _capitalize_assets_from_grn(db, receipt_id, existing, items_to_process, user)
+                await _capitalize_assets_from_grn(db, receipt_id, {**existing, "tanggal_transaksi": tgl_iso},
+                                                  items_to_process, user)
             except Exception as e:
                 logger.error(f"Failed to capitalize assets from GR: {e}")
                 # Non-fatal: log warning but don't break the receive flow
@@ -1109,7 +1137,8 @@ async def _capitalize_assets_from_grn(db, receipt_id: str, grn: dict, items: lis
             "funding_source": "grni",
             "_system_gr": True,
             "serial_number": item.get("serial_number", ""),
-            "purchase_date": today_wib().isoformat(),
+            # 30 Nov 2026 (B6a): tanggal beli = tanggal terima asli GR (jurnal perolehan ikut tanggal ini)
+            "purchase_date": grn.get("tanggal_transaksi") or today_wib().isoformat(),
             "purchase_cost": total_cost,
             "residual_value": 0,  # Default: no residual
             "useful_life_months": useful_life,

@@ -136,7 +136,10 @@ async def get_dashboard(request: Request):
     uid = user["id"]
     emp_id = emp["id"] if emp else None
     today_str = today_wib().isoformat()
-    month_start = today_wib().replace(day=1).isoformat()
+    # 30 Nov 2026 (cut-off 26–25): rekap hadir dihitung dari awal PERIODE GAJI berjalan, bukan tanggal 1.
+    from core.workdays import bulan_gaji_dari, hari_cutoff, periode_gaji
+    _cut = await hari_cutoff(db)
+    month_start, periode_sampai = periode_gaji(bulan_gaji_dari(today_wib(), _cut), _cut)
 
     # --- Leave balance ---
     leave_balance = []
@@ -175,7 +178,7 @@ async def get_dashboard(request: Request):
                 "gross_pay": slip.get("gross_pay", 0),
             }
 
-    # --- Absensi bulan ini ---
+    # --- Absensi periode gaji ini ---
     absensi = {"hadir": 0, "izin": 0, "sakit": 0, "alfa": 0, "cuti": 0}
     if emp_id:
         att_rows = await db.rahaza_attendance_events.find(
@@ -259,7 +262,8 @@ async def get_dashboard(request: Request):
         "job_title": emp.get("job_title") if emp else None,
         "leave_balance": leave_balance,
         "last_payslip": last_payslip,
-        "absensi_bulan_ini": absensi,
+        "absensi_bulan_ini": absensi,      # nama kunci lama dipertahankan; isinya kini periode gaji berjalan
+        "periode_absensi": {"dari": month_start, "sampai": periode_sampai},
         "pending_leave": pending_leave,
         "training_stats": training_stats,
         "kpi_score": kpi_score,

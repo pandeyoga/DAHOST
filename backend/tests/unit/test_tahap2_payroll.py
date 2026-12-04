@@ -130,6 +130,7 @@ def env(monkeypatch, db):
         monkeypatch.setattr(mod, "_require_hr", gate)
     monkeypatch.setattr(runs, "post_payroll_run", ok_post)
     monkeypatch.setattr(runs, "require_auth", gate)
+    monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: gate(request))  # 30 Nov 2026: centang langkah alur gaji diuji di test_alur_persetujuan_gaji
     monkeypatch.setattr(auth, "require_auth", gate)
     monkeypatch.setattr(inbox, "get_db", lambda: db)
     monkeypatch.setattr(inbox, "log_activity", noop)
@@ -275,7 +276,8 @@ class TestBonusKehadiran:
         db.rahaza_attendance_events.docs += [_ev("2026-10-05", "alpa"), _ev("2026-10-06", "izin")]
         db.rahaza_attendance_events.docs[0]["late_minutes"] = 20
         s = _slip(db)
-        assert self._bonus(s)["forfeit_reasons"] == ["1 hari izin/sakit tanpa surat"]      # alpa ≤ 1 dibolehkan
+        # 30 Nov 2026: alasan per baris aturan kehadiran (izin tanpa pengajuan = baris "izin tanpa bukti")
+        assert self._bonus(s)["forfeit_reasons"] == ["1 hari izin tanpa bukti"]             # alpa ≤ 1 dibolehkan
         db.rahaza_attendance_events.docs[1]["late_minutes"] = 15                             # total 35 menit
         assert "terlambat 35 menit (batas 30)" in self._bonus(_slip(db))["forfeit_reasons"]
 
@@ -483,8 +485,8 @@ class TestSatuSumberGaji:
 
 
 # ═══ 9. Pemisahan tugas ════════════════════════════════════════════════════════
-def _draft(db, created_by="u-hr", net=2_000_000):
-    db.rahaza_payroll_runs.docs.append({"id": "r1", "run_number": "PR-1", "status": "draft", "created_by": created_by,
+def _draft(db, created_by="u-hr", net=2_000_000, status="draft"):
+    db.rahaza_payroll_runs.docs.append({"id": "r1", "run_number": "PR-1", "status": status, "created_by": created_by,
                                         "period_from": OCT[0], "period_to": OCT[1]})
     db.rahaza_payslips.docs.append({"id": "s1", "run_id": "r1", "employee_id": "emp-a", "employee_name": "Ani",
                                     "period_from": OCT[0], "period_to": OCT[1], "gross_pay": 2_000_000,
@@ -493,14 +495,14 @@ def _draft(db, created_by="u-hr", net=2_000_000):
 
 class TestPemisahanTugas:
     def test_pembuat_tidak_boleh_finalisasi(self, env):
-        _draft(env.db)
+        _draft(env.db, status="checked")   # 30 Nov 2026: final hanya dari Dicek Accounting
         e = _err(runs.finalize_run("r1", FakeRequest()))
         assert e.status_code == 403 and "Pemisahan tugas" in e.detail
         env.actor["user"] = dict(HR2)
         assert run(runs.finalize_run("r1", FakeRequest()))["status"] == "finalized"
 
     def test_admin_boleh_dengan_alasan(self, env):
-        _draft(env.db, created_by="u-adm")
+        _draft(env.db, created_by="u-adm", status="checked")
         env.actor["user"] = dict(ADMIN)
         assert "alasan" in _err(runs.finalize_run("r1", FakeRequest())).detail
         out = run(runs.finalize_run("r1", FakeRequest({"override_reason": "HR lain cuti"})))
@@ -543,17 +545,20 @@ class TestSemuaSkema:
 # ═══ 12. Gaji bersih minus ═════════════════════════════════════════════════════
 class TestGajiMinus:
     def test_finalisasi_diblokir_dengan_nama(self, env):
-        _draft(env.db, created_by="u-lain", net=-5_000)
+        _draft(env.db, created_by="u-lain", net=-5_000, status="checked")
         e = _err(runs.finalize_run("r1", FakeRequest()))
         assert e.status_code == 400 and "Ani" in e.detail and "minus" in e.detail
-        assert env.db.rahaza_payroll_runs.docs[0]["status"] == "draft"
+        assert env.db.rahaza_payroll_runs.docs[0]["status"] == "checked"
 
     def test_mesin_hitung_memberi_peringatan(self, db):
+        # 30 Nov 2026: potongan terlambat kini dibatasi satu gaji harian; gaji minus dibuat lewat aturan kehadiran
+        # "alpa = potong Rp tetap" yang melebihi gaji (aturan bisa diatur HR).
+        from core import aturan_kehadiran_simpan as simpan_aturan
         db.dewi_kasbon_requests.docs = []
         db.da_payroll_allowances.docs = []
-        db.rahaza_payroll_settings.docs = [{"key": "late_penalty", "enabled": True, "mode": "per_minute",
-                                            "amount_per_minute": 1_000_000}]
-        db.rahaza_attendance_events.docs = [_ev("2026-10-05", late_minutes=10)]
+        run(simpan_aturan.simpan_versi(db, "umum", {"kejadian": {"alpa": {"potong": "rp", "rp": 5_000_000}}}, None,
+                                       {"id": "u-hr"}))
+        db.rahaza_attendance_events.docs = [_ev("2026-10-05", "alpa")]
         s = _slip(db, prof=_prof(base_rate=1_000_000))
         assert s["net_pay"] < 0 and any(w["type"] == "negative_net" for w in s["warnings"])
 
@@ -595,7 +600,8 @@ class TestKunciAbsensi:
         # Run Okt final memotong alpa 5 Okt; HR lalu mengoreksi 5 Okt menjadi hadir → Nov mengembalikan 100.000
         db.rahaza_attendance_events.docs = [_ev("2026-10-05", "alpa")]
         okt = _slip(db)
-        assert okt["attendance_snapshot"] == {"2026-10-05": {"ded": 1.0, "ot": 0.0}}
+        # 30 Nov 2026: jejak menyimpan juga potongan Rp hari itu (koreksi memakai versi aturan slip asal)
+        assert okt["attendance_snapshot"] == {"2026-10-05": {"ded": 1.0, "ot": 0.0, "rp": 100_000}}
         db.rahaza_payroll_runs.docs = [{"id": "r-okt", "run_number": "PR-OKT", "status": "finalized"}]
         db.rahaza_payslips.docs = [{**okt, "run_id": "r-okt"}]
         db.rahaza_attendance_events.docs = [_ev("2026-10-05", "hadir")]

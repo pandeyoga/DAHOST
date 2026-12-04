@@ -14,7 +14,6 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { GlassInput } from '@/components/ui/glass';
 import FormPopup, { Isian } from '@/components/ui/form-popup';
-import DatePicker from '@/components/ui/date-picker';
 import { Textarea } from '@/components/ui/textarea';
 import SmartNativeSelect from '@/components/ui/smart-native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -22,6 +21,7 @@ import { apiGet, apiPost } from '../../../../lib/api';
 import { todayWIB } from '../../../../lib/waktu';
 import DocNumberField, { useDocNumberPolicy, docNumberPayload } from '../../docnum/DocNumberField';
 import { EmptyState, Notice } from '../../moduleAtoms';
+import TanggalTransaksiIsian from '../../TanggalTransaksiIsian';
 import { AksesorisTable, PotonganTable, SectionLabel, fmtNum, fmtRp } from './kirimShared';
 import NotaAksesorisIsian, { barisDariHitungan, notaGalat, notaPayload } from './NotaAksesorisIsian';
 
@@ -109,6 +109,8 @@ export default function KirimanForm({ businessType, onClose, onSaved, onNavigate
         handover_uom: accVals[a.key]?.uom || a.handover_uom }));
       const data = await apiPost('/vendor-shipments', {
         ...rest, po_number: po?.po_number || '', shipment_type: 'NORMAL', items: lines, accessory_items,
+        // 30 Nov 2026 (B6a): tanggal kirim = tanggal transaksi asli → jurnal bahan keluar & nota aksesoris
+        tanggal_transaksi: form.shipment_date,
         ...(notaRows.length ? { nota_aksesoris: notaPayload(notaRows, hargaNota, notaCara) } : {}),
         ...docNumberPayload(numPolicy, 'shipment_number', typed) });
       const mi = data.material_issue;
@@ -147,10 +149,9 @@ export default function KirimanForm({ businessType, onClose, onSaved, onNavigate
             {vendors.map((v) => <option key={v.id} value={v.id}>{v.garment_name}{v.garment_code ? ` (${v.garment_code})` : ''}</option>)}
           </SmartNativeSelect>
         </Isian>
-        <Isian label="Tanggal kirim">
-          <DatePicker value={form.shipment_date} bolehKosong={false} testId="kirim-date"
-            onChange={(v) => setForm((f) => ({ ...f, shipment_date: v }))} />
-        </Isian>
+        <TanggalTransaksiIsian value={form.shipment_date} testId="kirim-date"
+          petunjuk="Tanggal bahan dikirim; jurnal bahan keluar mengikuti tanggal ini. Bulan yang sudah ditutup tidak bisa dipilih."
+          onChange={(v) => setForm((f) => ({ ...f, shipment_date: v }))} />
       </div>
       <Isian label="PO" wajib>
         <SmartNativeSelect value={form.po_id} disabled={!form.vendor_id} aria-label="PO" className="w-full" data-testid="kirim-po"

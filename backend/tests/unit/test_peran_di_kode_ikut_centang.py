@@ -77,7 +77,8 @@ def _pasang(monkeypatch, modul, user):
 # ═══════════════════════════════ 1. mesin core.authz ═══════════════════════════════
 def test_pesan_centang_sebut_aksi_modul_letak_tanpa_kunci():
     p = authz.pesan_centang(U("x", method="POST", path="/api/rahaza/payroll-runs/r1/pay"))
-    assert "\"Setujui\"" in p and "Penggajian" in p and TEMPAT in p
+    # 30 Nov 2026: bayar gaji pindah ke Keuangan › Pembayaran & Pencairan Uang (alur gaji baru).
+    assert "\"Setujui\"" in p and "Pembayaran & Pencairan" in p and TEMPAT in p
     assert "mod." not in p and "hanya SPV" not in p.lower()
     p2 = authz.pesan_centang(None, "mod.mak_billing.create")
     assert "\"Tambah\"" in p2 and "Piutang Klien" in p2 and "Portal Maklon" in p2

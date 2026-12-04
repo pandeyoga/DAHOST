@@ -20,6 +20,19 @@ import TabelData from '@/components/ui/tabel-data';
 import TombolUnduh from '@/components/ui/tombol-unduh';
 import { formatDateID, formatRupiah, formatRupiahShort } from '@/lib/format';
 import { PERIOD_PRESETS, periodFromPreset } from './finance/PeriodPicker';
+import { labelPeriodeGaji, periodeGajiBerjalanWIB, periodeGajiTerakhirWIB } from '../../lib/waktu';
+
+// 30 Nov 2026 (cut-off absen 26–25): rekap absen/lembur memakai periode gaji sebagai bawaan (dulu bulan kalender).
+const PRESET_LAPORAN = [
+  { key: 'gaji_ini', label: 'Periode gaji ini' },
+  { key: 'gaji_lalu', label: 'Periode gaji terakhir' },
+  ...PERIOD_PRESETS,
+];
+const periodeLaporan = (key, prev, cutoff = 25) => {
+  if (key === 'gaji_ini') return { preset: key, ...periodeGajiBerjalanWIB(new Date(), cutoff) };
+  if (key === 'gaji_lalu') return { preset: key, ...periodeGajiTerakhirWIB(new Date(), cutoff) };
+  return periodFromPreset(key, prev);
+};
 import PageLayout from './layout/PageLayout';
 import HubTabs from './hubs/HubTabs';
 import { EmptyState, StatTile } from './moduleAtoms';
@@ -66,7 +79,7 @@ export default function RahazaHRReportsModule({ token }) {
   const [loading, setLoading] = useState(false);
 
   // Filters
-  const [periode, setPeriode] = useState(() => periodFromPreset('month'));
+  const [periode, setPeriode] = useState(() => periodeLaporan('gaji_ini'));
   const dateFrom = periode.from;
   const dateTo = periode.to;
   const [departmentId, setDepartmentId] = useState('');
@@ -200,8 +213,8 @@ export default function RahazaHRReportsModule({ token }) {
   const penyaring = (
     <>
       <SmartNativeSelect value={periode.preset || 'custom'} searchable={false} className="w-40" aria-label="Periode"
-        onChange={(e) => setPeriode(periodFromPreset(e.target.value, periode))} data-testid="filter-period-preset">
-        {PERIOD_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+        onChange={(e) => setPeriode(periodeLaporan(e.target.value, periode))} data-testid="filter-period-preset">
+        {PRESET_LAPORAN.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
       </SmartNativeSelect>
       {periode.preset === 'custom' ? (
         <>
@@ -235,7 +248,9 @@ export default function RahazaHRReportsModule({ token }) {
       {activeTab === 'payroll' && (
         <SmartNativeSelect value={periodCode} onChange={e => setPeriodCode(e.target.value)} className="w-52" data-testid="filter-period">
           <option value="">Periode gaji terakhir</option>
-          {payrollRuns.map(pr => <option key={pr.id} value={pr.period_code}>{pr.period_code}</option>)}
+          {/* 30 Nov 2026: run gaji tidak punya `period_code` (pilihan dulu kosong) → nilai = id run, label = bulan gaji */}
+          {payrollRuns.filter(pr => pr.status !== 'cancelled').map(pr => (
+            <option key={pr.id} value={pr.id}>{`${labelPeriodeGaji(pr.period_from, pr.period_to) || pr.run_number} · ${pr.run_number}`}</option>))}
         </SmartNativeSelect>
       )}
     </>

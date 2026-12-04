@@ -74,7 +74,8 @@ async def sync_profile_current_rate(db, profile: dict) -> dict:
 
 async def apply_salary_adjustment_to_profile(db, adj: dict, user: dict) -> dict:
     """Kenaikan gaji DISETUJUI → versi tarif baru di Profil Gaji aktif, berlaku mulai `effective_date`
-    (kosong = hari ini, WIB). Idempoten per `adjustment_id`. Return {profile_id, effective_from, warning}."""
+    (kosong = awal periode gaji berikutnya, mis. tanggal 26 — keputusan owner 30 Nov 2026; dulu hari ini).
+    Idempoten per `adjustment_id`. Return {profile_id, effective_from, warning}."""
     from routes.rahaza_payroll_shared import parse_ymd
     profile = await db.rahaza_payroll_profiles.find_one(
         {"employee_id": adj.get("employee_id"), "active": True}, {"_id": 0})
@@ -86,7 +87,11 @@ async def apply_salary_adjustment_to_profile(db, adj: dict, user: dict) -> dict:
     proposed = float(adj.get("proposed_base") or adj.get("new_value") or 0)
     if proposed <= 0:
         raise HTTPException(400, "Usulan gaji baru kosong — tidak bisa diterapkan ke Profil Gaji.")
-    eff = parse_ymd(adj.get("effective_date"), field="tanggal berlaku")
+    if str(adj.get("effective_date") or "").strip():
+        eff = parse_ymd(adj.get("effective_date"), field="tanggal berlaku")
+    else:
+        from core.workdays import awal_periode_berikut, hari_cutoff
+        eff = awal_periode_berikut(today_wib(), await hari_cutoff(db))
     from routes.rahaza_payroll_rules import version_on
     prev = version_on({**profile, "rate_versions": versions}, eff)
     new = {"effective_from": eff.isoformat(), "base_rate": proposed,
@@ -181,6 +186,91 @@ def _keep_unused_period(doc: dict, body: dict, existing: Optional[dict]) -> dict
     return doc
 
 
+def _normalisasi_komponen(raw: list, lama: list, *, hari_ini: date, hari_cutoff: int = 25) -> list:
+    """Komponen gaji per staf (30 Nov 2026): riwayat `[{allowance_id, amount, berlaku_mulai}]`.
+
+    Entri `raw` ditambahkan ke riwayat `lama`; entri dengan (komponen, tanggal berlaku) yang sama diganti.
+    Tanpa `berlaku_mulai` → awal periode gaji berikutnya (tanggal 26; keputusan owner: perubahan nominal tanpa
+    tanggal mulai berlaku periode berikutnya)."""
+    from core.workdays import awal_periode_berikut
+    out = {(k.get("allowance_id"), str(k.get("berlaku_mulai") or "")): dict(k)
+           for k in (lama or []) if isinstance(k, dict) and k.get("allowance_id")}
+    for i, k in enumerate(raw or [], start=1):
+        aid = (k or {}).get("allowance_id")
+        if not aid:
+            raise HTTPException(400, f"Komponen ke-{i}: pilih komponen gajinya.")
+        try:
+            amount = float(k.get("amount") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"Komponen ke-{i}: nominal harus berupa angka.")
+        if amount < 0:
+            raise HTTPException(400, f"Komponen ke-{i}: nominal tidak boleh minus.")
+        mulai = str(k.get("berlaku_mulai") or "").strip()[:10]
+        if mulai:
+            try:
+                date.fromisoformat(mulai)
+            except ValueError:
+                raise HTTPException(400, f"Komponen ke-{i}: tanggal berlaku tidak valid.")
+        else:
+            mulai = awal_periode_berikut(hari_ini, hari_cutoff).isoformat()
+        out[(aid, mulai)] = {"allowance_id": aid, "amount": amount, "berlaku_mulai": mulai}
+    return sorted(out.values(), key=lambda k: (str(k["allowance_id"]), str(k["berlaku_mulai"])))
+
+
+async def _jaga_komponen_final(db, existing: dict, raw: list) -> None:
+    """Tinjauan 30 Nov: nominal yang berlaku sejak tanggal yang SUDAH dibayar di gaji final tidak boleh diubah atau
+    dihapus (riwayat gaji final tetap bisa dijelaskan); perubahan = nominal baru dengan tanggal berlaku."""
+    lama = [k for k in (existing.get("komponen") or []) if isinstance(k, dict) and k.get("allowance_id")]
+    if not lama:
+        return
+    slips = await db.rahaza_payslips.find({"employee_id": existing.get("employee_id")},
+                                          {"_id": 0, "run_id": 1, "period_to": 1}).to_list(400)
+    ids = list({s.get("run_id") for s in slips if s.get("run_id")})
+    final = {r["id"] for r in await db.rahaza_payroll_runs.find(
+        {"id": {"$in": ids}, "status": "finalized"}, {"_id": 0, "id": 1}).to_list(len(ids) or 1)} if ids else set()
+    batas = max((str(s.get("period_to") or "")[:10] for s in slips if s.get("run_id") in final), default="")
+    if not batas:
+        return
+    baru = {(k.get("allowance_id"), str(k.get("berlaku_mulai") or "")[:10], float(k.get("amount") or 0))
+            for k in raw or [] if isinstance(k, dict)}
+    nama = {a["allowance_id"]: a.get("name") async for a in db.da_payroll_allowances.find(
+        {"allowance_id": {"$in": [k["allowance_id"] for k in lama]}}, {"_id": 0, "allowance_id": 1, "name": 1})}
+    for k in lama:
+        mulai = str(k.get("berlaku_mulai") or "")[:10]
+        if mulai and mulai > batas:
+            continue
+        if (k["allowance_id"], mulai, float(k.get("amount") or 0)) not in baru:
+            raise HTTPException(400, (
+                f"Nominal {nama.get(k['allowance_id']) or 'komponen'} yang berlaku sejak {mulai or 'awal'} sudah dipakai di "
+                "gaji final, jadi tidak bisa diubah atau dihapus. Tambahkan nominal baru dengan tanggal berlaku."))
+
+
+async def _isian_komponen(db, body: dict, existing: Optional[dict]) -> dict:
+    """Isian baru profil (komponen per staf, kelompok aturan) — HANYA bila dikirim; layar lama tidak menghapusnya."""
+    from utils.waktu import today_wib
+    out: dict = {}
+    if "komponen" in body:
+        raw = body.get("komponen") or []
+        ids = {k.get("allowance_id") for k in raw if isinstance(k, dict) and k.get("allowance_id")}
+        if ids:
+            ada = {a["allowance_id"] async for a in db.da_payroll_allowances.find(
+                {"allowance_id": {"$in": list(ids)}}, {"_id": 0, "allowance_id": 1})}
+            hilang = ids - ada
+            if hilang:
+                raise HTTPException(400, "Komponen gaji yang dipilih tidak ditemukan. Muat ulang halaman.")
+        if body.get("komponen_ganti_semua") and existing:
+            await _jaga_komponen_final(db, existing, raw)
+        lama = [] if body.get("komponen_ganti_semua") else (existing or {}).get("komponen") or []
+        from core.workdays import hari_cutoff
+        out["komponen"] = _normalisasi_komponen(raw, lama, hari_ini=today_wib(), hari_cutoff=await hari_cutoff(db))
+    if "rule_group_id" in body:
+        gid = (body.get("rule_group_id") or "").strip() or None
+        if gid and gid != "umum" and not await db.rahaza_payroll_rule_groups.find_one({"id": gid}, {"_id": 0, "id": 1}):
+            raise HTTPException(400, "Kelompok aturan tidak ditemukan.")
+        out["rule_group_id"] = None if gid == "umum" else gid
+    return out
+
+
 def _normalize_profile(body: dict) -> dict:
     pay_scheme = (body.get("pay_scheme") or "monthly").lower()
     period_type = (body.get("period_type") or "monthly").lower()
@@ -237,6 +327,7 @@ async def upsert_profile(request: Request):
     doc = _normalize_profile(body)
     existing = await db.rahaza_payroll_profiles.find_one({"employee_id": emp_id, "active": True}, {"_id": 0})
     _keep_unused_period(doc, body, existing)   # HR2
+    doc.update(await _isian_komponen(db, body, existing))   # 30 Nov 2026: komponen per staf + kelompok aturan
     if existing:
         doc = _manual_rate_edit(existing, doc, body.get("effective_from"))
     now = _now()
@@ -273,6 +364,7 @@ async def update_profile(pid: str, request: Request):
     body["employee_id"] = existing["employee_id"]  # cannot change
     doc = _manual_rate_edit(existing, _keep_unused_period(_normalize_profile(body), body, existing),
                             body.get("effective_from"))
+    doc.update(await _isian_komponen(db, body, existing))   # 30 Nov 2026: komponen per staf + kelompok aturan
     doc.update({
         "updated_at": _now(),
         "updated_by": user["id"],

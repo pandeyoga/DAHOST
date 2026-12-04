@@ -7,6 +7,7 @@
   Q2 grid tanpa pengajuan · pola Portal Saya.
 """
 import asyncio
+import io
 import importlib
 import os
 import sys
@@ -247,14 +248,16 @@ class TestAksesGaji:
                                     "deductions": [{"type": "pph21", "amount": 50_000}]}]
         db.rahaza_employees.docs[0].update(bank_name="BCA", bank_account_number="1234567890")
 
-    def test_keuangan_melihat_nilai_transfer_tanpa_rincian(self, db, monkeypatch):
+    def test_keuangan_hanya_melihat_total(self, db, monkeypatch):
         self._seed(db)
         as_user(monkeypatch, AKUNTAN)
         out = run(runs.get_run("r1", FakeRequest()))
-        assert out["detail_hidden"] and out["payslips"] == [] and "warnings" not in out["run"]
-        assert out["transfers"] == [{"id": "s1", "employee_id": "emp-a", "employee_code": "E01",
-                                     "employee_name": "Ani", "department": "", "bank_name": "BCA",
-                                     "bank_account_number": "1234567890", "net_pay": 5_000_000.0}]
+        # 30 Nov 2026 (pengguna): Finance/Accounting hanya melihat TOTAL gaji — tanpa nama, rekening, atau gaji per
+        # orang; peringatan dikelompokkan per jenis tanpa nama staf.
+        assert out["detail_hidden"] and out["payslips"] == [] and out["transfers"] == []
+        assert out["run"]["warnings"] == [{"type": "lain", "jumlah": 1, "message": "Peringatan lain"}]
+        assert out["ringkasan"]["potongan"]["pph21"] == 50_000 and out["ringkasan"]["jumlah_staf"] == 1
+        assert "Ani" not in str(out) and "1234567890" not in str(out)
 
     def test_hr_penggajian_melihat_rincian_dan_staf_hr_ditolak(self, db, monkeypatch):
         self._seed(db)
@@ -265,7 +268,7 @@ class TestAksesGaji:
             as_user(monkeypatch, u)
             assert _status(runs.get_run("r1", FakeRequest())) == 403
 
-    def test_csv_keuangan_hanya_kolom_transfer(self, db, monkeypatch):
+    def test_csv_keuangan_hanya_total(self, db, monkeypatch):
         self._seed(db)
         as_user(monkeypatch, AKUNTAN)
         resp = run(runs.export_run_csv("r1", FakeRequest()))
@@ -273,8 +276,33 @@ class TestAksesGaji:
         async def body():
             return b"".join([c if isinstance(c, bytes) else c.encode() async for c in resp.body_iterator])
         txt = run(body()).decode()
-        assert txt.splitlines()[0].startswith("run_number,period_from,period_to,employee_code,employee_name,bank_name")
-        assert "gross_pay" not in txt and "1234567890" in txt
+        assert txt.splitlines()[0] == "run_number,period_from,period_to,jumlah_staf,bruto,potongan,bersih"
+        assert len(txt.splitlines()) == 2 and "Ani" not in txt and "1234567890" not in txt
+
+    def test_daftar_run_keuangan_tanpa_nama_staf(self, db, monkeypatch):
+        self._seed(db)
+        db.rahaza_payroll_runs.docs[0].update(excluded_employees=[{"employee_name": "Budi", "reason": "tanpa profil"}],
+                                             kasbon_applied=[{"employee_name": "Ani", "amount": 100_000}])
+        as_user(monkeypatch, AKUNTAN)
+        rows = run(runs.list_runs(FakeRequest()))
+        assert rows[0]["total_net"] == 5_000_000 and rows[0]["warnings"] == [
+            {"type": "lain", "jumlah": 1, "message": "Peringatan lain"}]
+        assert "Ani" not in str(rows) and "Budi" not in str(rows)
+        as_user(monkeypatch, HR)
+        assert run(runs.list_runs(FakeRequest()))[0]["warnings"][0]["employee_name"] == "Ani"
+
+    def test_excel_keuangan_hanya_ringkasan(self, db, monkeypatch):
+        import openpyxl
+        self._seed(db)
+        as_user(monkeypatch, AKUNTAN)
+        resp = run(runs.export_run_excel("r1", FakeRequest()))
+
+        async def body():
+            return b"".join([c if isinstance(c, bytes) else c.encode() async for c in resp.body_iterator])
+        wb = openpyxl.load_workbook(io.BytesIO(run(body())))
+        assert wb.sheetnames == ["Ringkasan"]
+        isi = " ".join(str(c.value) for ws in wb.worksheets for row in ws.iter_rows() for c in row if c.value is not None)
+        assert "Ani" not in isi and "1234567890" not in isi and "5000000" in isi.replace(".0", "")
 
     def test_laporan_penggajian_staf_hr_hanya_total(self, db, monkeypatch):
         self._seed(db)
@@ -798,7 +826,8 @@ class TestKuotaCuti:
         self._lv(db, "lt-ct", "2026-11-11")
         e = _err(le.approve_leave_request(db, "lv1", dict(HR)))
         assert e.status_code == 400 and "15/03/2027" in e.detail
-        run(le.approve_leave_request(db, "lv1", dict(HR), pay_decision="unpaid"))   # tetap bisa tidak dibayar
+        # tetap bisa tidak dibayar; 30 Nov 2026: berbeda dari usulan → alasan wajib (spek 6.2)
+        run(le.approve_leave_request(db, "lv1", dict(HR), pay_decision="unpaid", notes="Belum 12 bulan bekerja"))
         snap = run(balances.balance_snapshot(db, "emp-b", "lt-ct", 2026, lt=LT_CUTI))
         assert snap["allocated"] == 0
         assert run(balances.balance_snapshot(db, "emp-b", "lt-ct", 2027, lt=LT_CUTI))["allocated"] == 12   # penuh
@@ -826,7 +855,12 @@ class TestKuotaCuti:
         assert run(le.approve_leave_request(db, "lv1", dict(HR)))["final"]                # saldo habis tetap dibayar
         assert db.rahaza_leave_balances.docs[0]["used"] == 14
         self._lv(db, "lt-sk", "2026-11-09", lid="lv2")
-        assert "Sisa cuti tidak cukup" in _err(le.approve_leave_request(db, "lv2", dict(HR))).detail
+        # 30 Nov 2026 (P3): sakit tanpa surat diusulkan TIDAK dibayar (baris "sakit tanpa surat" aturan kehadiran);
+        # bila HR tetap memilih DIBAYAR, jatahnya dipakai dan saldo habis ditolak seperti dulu.
+        lt_sakit = next(t for t in db.rahaza_leave_types.docs if t.get("id") == "lt-sk")
+        assert le.suggest_pay_decision(db.rahaza_leave_requests.docs[-1], lt_sakit)["decision"] == "unpaid"
+        assert "Sisa cuti tidak cukup" in _err(le.approve_leave_request(db, "lv2", dict(HR),
+                                                                        pay_decision="paid")).detail
 
     def test_alokasi_ulang_tidak_menghapus_pemakaian(self, db, monkeypatch):
         as_user(monkeypatch, HR)

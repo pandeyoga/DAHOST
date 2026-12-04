@@ -388,7 +388,9 @@ async def _auto_create_cmt_receipt_from_shipment(db, shipment: dict, items: list
             'po_id': po_id,
             'po_number': wo_number,
             'business_type': shipment.get('business_type', 'internal'),
-            'receipt_date': str(now_ts)[:10],
+            # 30 Nov 2026 (B6a): tanggal terima = tanggal transaksi penerimaan (tagihan CMT & WIP→FG) — tanggal kalender
+            # WIB, bukan hari UTC (`str(now)[:10]` memberi tanggal kemarin untuk deklarasi 00:00–06:59 WIB)
+            'receipt_date': now_wib().date().isoformat(),
             'delivery_note': (f"{shipment.get('shipment_number', '')}"
                               + (f" · kirim ke-{_seq}" if _seq > 1 else '')),
             'notes': (f"Auto-generated dari CMT declaration {shipment.get('shipment_number','')}"

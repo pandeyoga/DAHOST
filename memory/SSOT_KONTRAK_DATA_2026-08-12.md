@@ -613,3 +613,20 @@ Layar Jembatan SKU › Usulan AI. Mesin: `core/sku_usulan.py`.
 * `marketing_returns` (sejak 14 Nov 2026, form "Buat refund"): `order_doc_id` (id `marketing_orders`), `order_line`
   (nomor baris 1..n), `variant_id`, `fg_material_id`, `order_tracking_number` — retur Marketing baru WAJIB menunjuk
   satu baris pesanan; retur lama tanpa kolom ini tetap terbaca.
+
+## §DAFTAR PERIKSA TUTUP BUKU — `finance_tutup_buku_serah`, `rahaza_periods.history` (30 Nov 2026)
+
+Keputusan owner B9a (Keuangan › Akuntansi › Akrual & Tutup Buku › Tutup buku). Aturan murni `core/tutup_buku.py`,
+fakta `core/tutup_buku_fakta.py` (10 pemeriksaan otomatis dihitung saat dibaca — tidak disimpan).
+
+* `finance_tutup_buku_serah` (konfigurasi, ikut nasib `rahaza_periods`): satu dokumen per (CV, bulan, divisi) —
+  `{id, entity: DA|SMU, period_code: YYYY-MM, divisi: marketing|gudang|produksi|pengadaan|hrd|kas,
+  status: diterima|tidak_berlaku|belum, diterima: bool (= status diterima; dokumen lama hanya punya ini), catatan,
+  dicatat_oleh, dicatat_oleh_nama, dicatat_pada, dibuat_pada, riwayat: [{status, diterima, catatan, oleh, oleh_nama,
+  pada}]}`. Lengkap = setiap divisi diterima ATAU tidak berlaku. Penulis tunggal `routes/rahaza_periods.tandai_divisi` (`PUT /api/rahaza/periods/{kode}/daftar-periksa/
+  divisi/{divisi}`, centang Jurnal, Akrual & Tutup Buku › Ubah).
+* `rahaza_periods` (sejak 30 Nov 2026): `close_reason` (alasan bila ditutup dengan daftar periksa belum lengkap,
+  None bila lengkap), `close_incomplete` (butir yang belum beres saat ditutup), `history: [{aksi: tutup|buka|kunci,
+  pada, oleh, oleh_nama, alasan?, lengkap?, belum?}]`. Penulis `routes/rahaza_periods` (close/reopen/lock).
+* Target: bukti divisi tanggal 1 bulan berikutnya, tutup tanggal 5 (`core.tutup_buku.tanggal_target`); Beranda
+  Keuangan mengingatkan sejak tanggal 1 sampai periode bulan lalu ditutup (`core.tutup_buku_fakta.pengingat`).

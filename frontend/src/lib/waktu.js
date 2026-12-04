@@ -224,11 +224,53 @@ export function lastMonthPeriodWIB(now = new Date()) {
   return { from: `${ym}-01`, to: monthEndISO(ym) };
 }
 
+/* ── Periode gaji 26–25 (owner 30 Nov 2026: cut-off absen tgl 26 s/d 25; gaji Nov = absen 26 Okt–25 Nov) ──
+   Sama dengan backend `core/workdays.periode_gaji`; tanggal mulai dijepit ke akhir bulan (Februari). */
+const NAMA_BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober',
+  'November', 'Desember'];
+const BULAN_PENDEK = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+/** Rentang absen bulan gaji 'YYYY-MM' → { from, to, bulan }. */
+export function periodeGajiDari(bulan, hariCutoff = 25) {
+  const prev = addMonthsYM(bulan, -1);
+  const akhirPrev = Number(monthEndISO(prev).slice(8, 10));
+  const akhirIni = Number(monthEndISO(bulan).slice(8, 10));
+  return {
+    from: `${prev}-${pad(Math.min(hariCutoff + 1, akhirPrev))}`,
+    to: `${bulan}-${pad(Math.min(hariCutoff, akhirIni))}`,
+    bulan,
+  };
+}
+
+/** Periode gaji terakhir yang SUDAH berakhir (tanggal WIB): 26–31 → bulan ini, 1–25 → bulan lalu. */
+export function periodeGajiTerakhirWIB(now = new Date(), hariCutoff = 25) {
+  const { d } = wibDateParts(now);
+  const ym = thisMonthWIB(now);
+  return periodeGajiDari(d > hariCutoff ? ym : addMonthsYM(ym, -1), hariCutoff);
+}
+
+/** Periode gaji yang MEMUAT hari ini (tanggal WIB): 1–25 → bulan ini, 26–31 → bulan berikutnya (26 Nov – 25 Des). */
+export function periodeGajiBerjalanWIB(now = new Date(), hariCutoff = 25) {
+  const { d } = wibDateParts(now);
+  const ym = thisMonthWIB(now);
+  return periodeGajiDari(d > hariCutoff ? addMonthsYM(ym, 1) : ym, hariCutoff);
+}
+
+/** "Gaji November 2026 (26 Okt – 25 Nov)" — bulan gaji = bulan tanggal akhir periode. */
+export function labelPeriodeGaji(dari, sampai) {
+  if (!dari || !sampai) return '';
+  const [y, m, d] = String(sampai).slice(0, 10).split('-').map(Number);
+  const [, m0, d0] = String(dari).slice(0, 10).split('-').map(Number);
+  if (!y || !m || !m0) return '';
+  return `Gaji ${NAMA_BULAN[m - 1]} ${y} (${d0} ${BULAN_PENDEK[m0 - 1]} – ${d} ${BULAN_PENDEK[m - 1]})`;
+}
+
 const waktu = {
   WIB_TZ, wibDateParts, todayWIB, thisMonthWIB, thisYearWIB, toWIBDate, nowWIBLocalInput,
   toWIBLocalInput, fromWIBLocalInput,
   addDaysISO, addMonthsYM, monthEndISO, daysBetweenISO,
   daysAgoWIB, daysAheadWIB, monthStartWIB, monthEndWIB, yearStartWIB, lastMonthPeriodWIB, parseServerTime,
+  periodeGajiDari, periodeGajiTerakhirWIB, labelPeriodeGaji,
 };
 
 export default waktu;

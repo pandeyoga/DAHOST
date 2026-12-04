@@ -11,7 +11,17 @@ import TombolUnduh from '@/components/ui/tombol-unduh';
 import { StatusBadge as ModuleStatusBadge, EmptyState } from './moduleAtoms';
 import PageLayout from './layout/PageLayout';
 import { PeriodAlerts, YearEndClose } from './RahazaPeriodsExtras';
+import DaftarPeriksaPanel, { mintaTutup } from './finance/DaftarPeriksaTutupBuku';
 import { thisMonthWIB } from '../../lib/waktu';
+
+// 30 Nov 2026 (owner B9a): daftar periksa yang dibuka bawaan = bulan terakhir yang sudah berakhir dan masih terbuka
+// (bulan yang sedang ditutup); bila semua sudah ditutup, bulan lalu.
+export function periodeBawaan(periods, thisMonth = thisMonthWIB()) {
+  const lewat = (periods || []).map((p) => p.period_code).filter((c) => c && c < thisMonth).sort();
+  const terbuka = (periods || []).filter((p) => p.status === 'open' && p.period_code < thisMonth)
+    .map((p) => p.period_code).sort();
+  return terbuka[terbuka.length - 1] || lewat[lewat.length - 1] || '';
+}
 
 // 2026-11-02 (audit No.34): backend kini menolak tutup/kunci periode yang BELUM berakhir (WIB)
 // — rahaza_periods.period_not_ended_error. Tombolnya dinonaktifkan di sini + alasan di tooltip,
@@ -36,12 +46,16 @@ function StatusBadge({ status }) {
  * 2026-11-05 (PANDUAN_UI G1): cetakan PageLayout — pilihan tahun di toolbar, aturan posting & peringatan di
  * ringkasan; tanpa istilah Inggris ("Generate", "closed/locked").
  * 2026-11-08 (Standar UI/UX v2): daftar periode bisa diunduh Excel/CSV; "Kunci final" merah; huruf standar.
+ * 2026-11-30 (owner B9a): daftar periksa tutup buku per bulan di slot `detail` (pilih lewat "Daftar periksa" di
+ * barisnya); Tutup dengan daftar belum lengkap wajib alasan — alasannya tampil di baris dan riwayat periode.
  */
-export default function RahazaPeriodsModule({ token }) {
+export default function RahazaPeriodsModule({ token, onNavigate }) {
   const [periods, setPeriods] = useState([]);
   const [loading, setLoading] = useState(true);
   const [year, setYear] = useState(new Date().getFullYear());
   const [policy, setPolicy] = useState(null);
+  const [periksa, setPeriksa] = useState('');
+  const [versi, setVersi] = useState(0);
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   const thisMonth = thisMonthWIB();
   const nowYear = Number(thisMonth.slice(0, 4));
@@ -62,18 +76,33 @@ export default function RahazaPeriodsModule({ token }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, year]);
   useEffect(() => { fetchData(); }, [fetchData]);
+  // pilihan pengguna dipertahankan selama periodenya ada di daftar (ganti tahun → bawaan tahun itu)
+  useEffect(() => {
+    setPeriksa((cur) => (periods.some((p) => p.period_code === cur) ? cur : periodeBawaan(periods, thisMonth)));
+  }, [periods, thisMonth]);
 
   const ensureYear = async () => {
     const r = await fetch('/api/rahaza/periods/ensure-year', { method: 'POST', headers, body: JSON.stringify({ year }) });
     if (r.ok) { fetchData(); } else { const e = await r.json(); toast.error(e.detail || 'Gagal membuat periode'); }
   };
 
+  const pilihPeriksa = (code) => {
+    setPeriksa(code);
+    setTimeout(() => document.querySelector('[data-testid="daftar-periksa"]')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }), 0);
+  };
+
   const act = async (code, action) => {
-    const verb = { close: 'Tutup', reopen: 'Buka kembali', lock: 'Kunci final' }[action];
-    if (!(await confirmDialog({ title: `${verb} periode ${periodLabelID(code)}?`, confirmLabel: verb, danger: action === 'lock' }))) return;
-    const r = await fetch(`/api/rahaza/periods/${code}/${action}`, { method: 'POST', headers });
-    if (r.ok) { fetchData(); }
-    else { const e = await r.json(); toast.error(e.detail || 'Gagal'); }
+    let body;
+    if (action === 'close') {
+      body = await mintaTutup(code);   // lengkap → konfirmasi; belum lengkap → wajib alasan
+      if (!body) return;
+    } else {
+      const verb = { reopen: 'Buka kembali', lock: 'Kunci final' }[action];
+      if (!(await confirmDialog({ title: `${verb} periode ${periodLabelID(code)}?`, confirmLabel: verb, danger: action === 'lock' }))) return;
+    }
+    const r = await fetch(`/api/rahaza/periods/${code}/${action}`, { method: 'POST', headers, body: body ? JSON.stringify(body) : undefined });
+    if (r.ok) { fetchData(); setVersi((v) => v + 1); }
+    else { const e = await r.json().catch(() => ({})); toast.error(e.detail || 'Gagal'); }
   };
 
   return (
@@ -95,6 +124,7 @@ export default function RahazaPeriodsModule({ token }) {
             { label: 'Status', nilai: (p) => STATUS_LABEL[p.status] || p.status },
             { label: 'Ditutup', nilai: (p) => (p.closed_at ? `${formatDateID(p.closed_at)} · ${p.closed_by_name || '-'}` : '') },
             { label: 'Dikunci', nilai: (p) => (p.locked_at ? `${formatDateID(p.locked_at)} · ${p.locked_by_name || '-'}` : '') },
+            { label: 'Alasan tutup (daftar periksa belum lengkap)', nilai: (p) => p.close_reason || '' },
           ]} />
         <Button title="Muat ulang" aria-label="Muat ulang" size="icon" variant="outline" onClick={fetchData} data-testid="pr-refresh"><RefreshCw className="w-4 h-4" /></Button>
       </>}
@@ -109,6 +139,7 @@ export default function RahazaPeriodsModule({ token }) {
         <PeriodAlerts headers={headers} onOpened={(y) => { if (y === year) fetchData(); }} />
         <YearEndClose key={`ye-${year}-${periods.map(p => p.status).join('')}`} headers={headers} year={year} onDone={fetchData} />
       </>}
+      detail={<DaftarPeriksaPanel periodCode={periksa} onNavigate={onNavigate} versi={versi} />}
     >
       <GlassCard className="p-0 overflow-hidden">
         {loading ? (
@@ -132,8 +163,18 @@ export default function RahazaPeriodsModule({ token }) {
                         {p.locked_at ? `Dikunci ${formatDateID(p.locked_at)} · ${p.locked_by_name || '-'}`
                           : p.closed_at ? `Ditutup ${formatDateID(p.closed_at)} · ${p.closed_by_name || '-'}`
                             : blockReason ? <span data-testid={`pr-not-ended-${p.period_code}`}>Belum berakhir</span> : '—'}
+                        {p.close_reason && (
+                          <span className="block text-xs" data-testid={`pr-alasan-${p.period_code}`}>
+                            Ditutup dengan daftar periksa belum lengkap. Alasan: {p.close_reason}
+                          </span>
+                        )}
                       </td>
                       <td className="text-right whitespace-nowrap">
+                        {p.period_code <= thisMonth && p.period_code !== periksa && (
+                          <Button size="sm" variant="link" onClick={() => pilihPeriksa(p.period_code)} data-testid={`pr-periksa-${p.period_code}`}>
+                            Daftar periksa
+                          </Button>
+                        )}
                         {p.status === 'open' && (
                           <span title={blockReason || undefined} className="inline-flex" data-testid={`pr-close-wrap-${p.period_code}`}>
                             <Button size="sm" variant="outline" disabled={!!blockReason} onClick={() => act(p.period_code, 'close')} data-testid={`pr-close-${p.period_code}`}>

@@ -27,6 +27,7 @@ import { formatRupiah, formatDateID } from '@/lib/format';
 import CashAccountSelect, { usePaymentCashAccounts } from '../SdmCashAccountSelect';
 import { todayWIB } from '../../../lib/waktu';
 import { EmptyState, StatusBadge } from '../moduleAtoms';
+import TanggalTransaksiIsian from '../TanggalTransaksiIsian';
 import PageLayout from '../layout/PageLayout';
 
 const API = process.env.REACT_APP_BACKEND_URL || '';
@@ -142,13 +143,14 @@ function SettleDialog({ advance, onClose, onDone }) {
   const [returned, setReturned] = useState('');
   const [returnAcc, setReturnAcc] = useState('');
   const [date, setDate] = useState(todayWIB());
+  const [tglKembali, setTglKembali] = useState(todayWIB());   // sisi kas: hari sisa uang benar-benar diterima
   const [memo, setMemo] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   useEffect(() => {
     if (open) {
       setItems([{ category: '', account_code: '', amount: '' }]); setReturned('');
-      setReturnAcc(advance.cash_account_id || ''); setDate(todayWIB()); setMemo(''); setErr('');
+      setReturnAcc(advance.cash_account_id || ''); setDate(todayWIB()); setTglKembali(todayWIB()); setMemo(''); setErr('');
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const total = items.reduce((s, it) => s + (Number(it.amount) || 0), 0) + (Number(returned) || 0);
@@ -167,7 +169,10 @@ function SettleDialog({ advance, onClose, onDone }) {
         method: 'POST', headers: authH(),
         body: JSON.stringify({
           items: rows.map(it => ({ ...it, amount: Number(it.amount) })), returned_amount: Number(returned) || 0,
-          settle_date: date, memo, return_cash_account_id: Number(returned) > 0 ? (returnAcc || undefined) : undefined,
+          // 30 Nov 2026 (B6a): tanggal nota = tanggal jurnal (`settle_date` = nama lama, dikirim sama)
+          tanggal_transaksi: date, settle_date: date, memo,
+          ...(Number(returned) > 0 ? { tanggal_kembali: tglKembali } : {}),
+          return_cash_account_id: Number(returned) > 0 ? (returnAcc || undefined) : undefined,
         }),
       });
       const d = await r.json().catch(() => ({}));
@@ -201,14 +206,19 @@ function SettleDialog({ advance, onClose, onDone }) {
         <Isian label="Sisa uang dikembalikan">
           <MoneyInput value={returned} onChange={e => setReturned(e.target.value)} data-testid="settle-returned" />
         </Isian>
-        <Isian label="Tanggal">
-          <DatePicker value={date} onChange={v => setDate(v || todayWIB())} bolehKosong={false} testId="settle-date" />
-        </Isian>
+        <TanggalTransaksiIsian value={date} onChange={setDate} testId="settle-date"
+          petunjuk="Isi tanggal nota bila dicatat setelah hari itu. Bulan yang sudah ditutup tidak bisa dipilih." />
       </div>
       {Number(returned) > 0 && (
-        <Isian label="Sisa uang masuk ke rekening">
-          <CashAccountSelect accounts={accounts} loaded={loaded} value={returnAcc} onChange={setReturnAcc} testId="settle-return-account" />
-        </Isian>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Isian label="Sisa uang masuk ke rekening">
+            <CashAccountSelect accounts={accounts} loaded={loaded} value={returnAcc} onChange={setReturnAcc} testId="settle-return-account" />
+          </Isian>
+          <Isian label="Tanggal uang kembali" wajib petunjuk="Mutasi kas dicatat pada tanggal ini; nota tetap pada tanggal transaksi.">
+            <DatePicker value={tglKembali} onChange={(v) => setTglKembali(v || todayWIB())} max={todayWIB()}
+              bolehKosong={false} testId="settle-return-date" />
+          </Isian>
+        </div>
       )}
       <Isian label="Keterangan" htmlFor="settle-memo">
         <Input id="settle-memo" placeholder="Opsional" value={memo} onChange={e => setMemo(e.target.value)} />

@@ -242,7 +242,8 @@ SUMBER: list[Sumber] = [
            {"post_error": ADA_GALAT, "source": "uang_muka", "status": {"$nin": ["voided", "voiding"]}},
            nama=lambda d: f"{d.get('invoice_number') or ''} · {d.get('advance_nomor') or ''}",
            tanggal=lambda d: _tgl(d.get("date")), modul="fin-ap-hub", nilai=lambda d: _f(d.get("amount"))),
-    Sumber("penggajian", "Penggajian", "rahaza_payroll_runs", {"post_error": ADA_GALAT, "status": {"$nin": STATUS_MATI}},
+    # 30 Nov 2026: hanya run FINAL — Setujui final yang gagal posting tetap berstatus Dicek (dibetulkan lalu disetujui ulang)
+    Sumber("penggajian", "Penggajian", "rahaza_payroll_runs", {"post_error": ADA_GALAT, "status": "finalized"},
            nama=lambda d: d.get("run_number") or d.get("id", ""), tanggal=lambda d: _tgl(d.get("period_to") or d.get("created_at")),
            modul="hr-payroll-run"),
     Sumber("selisih-produksi", "Selisih produksi", "production_variances", {"post_error": ADA_GALAT},

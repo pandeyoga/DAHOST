@@ -170,6 +170,9 @@ SOURCE_RULES = {
     'kasbon_disburse':   {'collection': 'dewi_kasbon_requests', 'field': 'status', 'open': ['hr_approved']},
     'ap_invoice':        {'collection': 'rahaza_ap_invoices', 'field': 'status', 'open': ['sent', 'partial_paid']},
     'payroll_cancel':    {'collection': 'rahaza_payroll_runs', 'field': 'cancel_request.status', 'open': ['pending']},
+    # 30 Nov 2026 (owner): alur gaji — diajukan HR menunggu dicek Accounting; dicek menunggu persetujuan final pemilik.
+    'payroll_check':     {'collection': 'rahaza_payroll_runs', 'field': 'status', 'open': ['submitted']},
+    'payroll_final':     {'collection': 'rahaza_payroll_runs', 'field': 'status', 'open': ['checked']},
     'wh_return':         {'collection': 'wh_returns', 'field': 'status',
                           'open': ['Pending', 'Received', 'Inspected']},
     # K17 — tagihan CMT bertanda selisih menunggu Keuangan (tidak diubah otomatis);

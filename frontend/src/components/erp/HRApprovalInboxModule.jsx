@@ -201,6 +201,9 @@ function ApproveDialog({ open, item, onClose, onConfirm }) {
   if (!item) return null;
   const isLeave = item.type === 'leave';
   const finalStep = isLeave && !(item.meta?.approval_level === '1/2');
+  // 30 Nov 2026 (spek 6.2): keputusan berbeda dari usulan sistem → alasan wajib (tampil di rincian gaji)
+  const bedaUsulan = finalStep && Boolean(item.meta?.pay_decision_suggestion?.decision)
+    && pay !== item.meta.pay_decision_suggestion.decision;
   const submit = async () => {
     setBusy(true);
     try {
@@ -210,6 +213,7 @@ function ApproveDialog({ open, item, onClose, onConfirm }) {
   };
   return (
     <FormPopup open={open} onClose={onClose} ukuran="pendek" onSimpan={submit} menyimpan={busy}
+      bisaSimpan={!(bedaUsulan && !note.trim())}
       judul="Setujui permohonan" labelSimpan="Setujui" testId="hr-inbox-approve-form"
       keterangan={`${item.title} dari ${item.requester_name || '—'}`}>
       {item.type === 'employee_data_change' && <DataChanges changes={item.meta?.changes} />}
@@ -233,7 +237,8 @@ function ApproveDialog({ open, item, onClose, onConfirm }) {
           </div>
         </Isian>
       )}
-      <Isian label="Catatan (opsional)" htmlFor="hr-inbox-approve-note">
+      <Isian label={bedaUsulan ? 'Alasan keputusan (wajib, berbeda dari usulan sistem)' : 'Catatan (opsional)'}
+        htmlFor="hr-inbox-approve-note">
         <Textarea id="hr-inbox-approve-note" data-testid="hr-inbox-approve-note" value={note}
           onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Tambahkan catatan untuk pemohon" />
       </Isian>

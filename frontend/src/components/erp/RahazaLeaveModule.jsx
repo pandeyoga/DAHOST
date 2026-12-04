@@ -751,7 +751,8 @@ export default function RahazaLeaveModule({ token, user, onNavigate, bagian, dee
 
       {/* ── POPUP: SETUJUI (Tahap 2) ── */}
       <FormPopup open={!!approveModal} onClose={() => setApproveModal(null)} ukuran="pendek" testId="approve-dialog"
-        judul="Setujui pengajuan" onSimpan={confirmApprove} menyimpan={saving} labelSimpan="Setujui">
+        judul="Setujui pengajuan" onSimpan={confirmApprove} menyimpan={saving} labelSimpan="Setujui"
+        bisaSimpan={!(approveModal?.final_step && approveModal?.suggestion?.decision && payDecision !== approveModal.suggestion.decision && !approveNote.trim())}>
         {approveModal && (
           <>
             <div className="text-sm">
@@ -795,7 +796,9 @@ export default function RahazaLeaveModule({ token, user, onNavigate, bagian, dee
             ) : (
               <p className="text-sm text-muted-foreground">Persetujuan tingkat 1 — diteruskan ke HR untuk keputusan akhir.</p>
             )}
-            <Isian label="Catatan (opsional)" htmlFor="approve-note">
+            {/* 30 Nov 2026 (spek 6.2): keputusan berbeda dari usulan sistem → alasan wajib (tampil di rincian gaji) */}
+            <Isian label={approveModal.final_step && approveModal.suggestion?.decision && payDecision !== approveModal.suggestion.decision
+              ? 'Alasan keputusan (wajib, berbeda dari usulan sistem)' : 'Catatan (opsional)'} htmlFor="approve-note">
               <Textarea id="approve-note" value={approveNote} rows={2}
                 onChange={e => setApproveNote(e.target.value)} data-testid="approve-note" />
             </Isian>

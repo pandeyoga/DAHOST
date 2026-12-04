@@ -155,6 +155,7 @@ def env(monkeypatch):
     for mod in (runs, slips_mod, pset):
         monkeypatch.setattr(mod, "_require_hr", gate)
     monkeypatch.setattr(runs, "require_auth", gate)
+    monkeypatch.setattr(runs, "_require_kunci", lambda request, *k, **kw: gate(request))  # 30 Nov 2026: centang langkah alur gaji diuji di test_alur_persetujuan_gaji
     import core.bulk_approve as cba
     monkeypatch.setattr(cba, "log_activity", noop)
     return types.SimpleNamespace(db=db, jes=jes, fake_je=fake_je, actor=actor)
@@ -217,7 +218,7 @@ class TestKepesertaanBpjs:
 
 
 def _final_run_with_bpjs(db, journal: bool):
-    db.rahaza_payroll_runs.docs.append({"id": "rb", "run_number": "PR-B", "status": "draft",
+    db.rahaza_payroll_runs.docs.append({"id": "rb", "run_number": "PR-B", "status": "checked",
                                         "period_from": "2026-10-01", "period_to": "2026-10-31"})
     db.rahaza_payslips.docs.append({
         "id": "sb", "run_id": "rb", "employee_id": "emp-t", "gross_pay": 2_600_000.0, "deductions_total": 104_000.0,
@@ -451,7 +452,10 @@ class TestUangMukaKasKecil:
         assert "belum dipetakan" in _err(pc.settle_advance(adv["id"], bad, dict(FIN))).detail
         body = pc.AdvanceSettleIn(items=[pc.SettleItem(category="transport", amount=300_000),
                                          pc.SettleItem(category="konsumsi", account_code="6-2900", amount=80_000)],
-                                  returned_amount=120_000, settle_date="2026-10-05")
+                                  returned_amount=120_000, settle_date="2026-10-05",
+                                  # 30 Nov 2026 (B6a): sisa uang kembali bertanggal sendiri (bawaan hari ini); di sini
+                                  # kembali hari yang sama dengan nota → tetap satu jurnal
+                                  tanggal_kembali="2026-10-05")
         out = run(pc.settle_advance(adv["id"], body, dict(FIN)))
         # Dr 6-3400 300.000 + Dr 6-2900 80.000 + Dr 1-1101 120.000 / Cr 1-1610 500.000
         assert _net(env.jes[-1]["lines"]) == {"6-3400": 300_000, "6-2900": 80_000, "1-1101": 120_000, "1-1610": -500_000}
@@ -532,13 +536,14 @@ class TestPenyesuaianSlip:
         env.db.rahaza_payslips.docs[0]["deductions"] = [{"type": "late", "label": "Terlambat", "amount": 50_000}]
         env.db.rahaza_payslips.docs[0].update(deductions_total=50_000.0, net_pay=2_950_000.0)
         run(slips_mod.adjust_payslip("r1", "s1", FakeRequest({"earning_adjustment": 200_000, "reason": "bonus"})))
+        env.db.rahaza_payroll_runs.docs[0]["status"] = "checked"   # diajukan HR & dicek Accounting
         run(runs.finalize_run("r1", FakeRequest()))
         # Dr 6-2100 3.200.000 − 50.000 = 3.150.000 / Cr 2-1200 3.150.000
         assert _net(env.jes[0]["lines"]) == {"6-2100": 3_150_000, "2-1200": -3_150_000}
 
 
 def _run_with_kasbon(env):
-    env.db.rahaza_payroll_runs.docs.append({"id": "rc", "run_number": "PR-C", "status": "draft",
+    env.db.rahaza_payroll_runs.docs.append({"id": "rc", "run_number": "PR-C", "status": "checked",
                                             "period_from": "2026-10-01", "period_to": "2026-10-31"})
     env.db.rahaza_payslips.docs.append({"id": "sc", "run_id": "rc", "employee_id": "emp-a", "pay_scheme": "monthly",
                                         "gross_pay": 2_000_000.0, "deductions_total": 500_000.0, "net_pay": 1_500_000.0,
@@ -640,9 +645,13 @@ class TestFrontend:
         assert "'Pengaturan gaji'" in hub and "'Pengaturan Payroll'" not in hub
         assert "RahazaPayrollSettingsModule" in hub
         s = _src("frontend", "src", "components", "erp", "RahazaPayrollSettingsModule.jsx")
-        for k in ("late-penalty", "attendance-bonus", "payroll-settings/bpjs", "payroll-settings/overtime",
-                  "payroll-settings/kasbon"):
+        for k in ("payroll-settings/bpjs", "payroll-settings/overtime", "payroll-settings/kasbon"):
             assert k in s, k
+        # 30 Nov 2026: terlambat & bonus kehadiran pindah ke tab "Aturan kehadiran" (aturan per kelompok staf)
+        assert "late-penalty" not in s and "attendance-bonus" not in s
+        assert "'Aturan kehadiran'" in hub and "AturanKehadiranModule" in hub
+        ak = _src("frontend", "src", "components", "erp", "payroll", "AturanKehadiranModule.jsx")
+        assert "/api/rahaza/payroll-attendance-rules" in ak
 
     def test_layar_lain(self):
         emp = _src("frontend", "src", "components", "erp", "HREmployeeModule.jsx")

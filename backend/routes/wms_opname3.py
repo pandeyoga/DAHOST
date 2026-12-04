@@ -100,6 +100,8 @@ class SessionCreateIn(BaseModel):
     source: str = "gudang"
     # 2026-11-09: True = opname STOK AWAL (lawan jurnal ekuitas saldo awal, disetujui Keuangan/owner)
     opening: bool = False
+    # 30 Nov 2026 (B6a): tanggal opname "per" (YYYY-MM-DD); kosong = tanggal hitung
+    tanggal_transaksi: str = ""
 
 
 class ScanIn(BaseModel):
@@ -146,6 +148,8 @@ class SessionRefIn(BaseModel):
     session_id: str
     notes: str = ""
     confirm_zero: bool = False
+    # 30 Nov 2026 (B6a): tanggal transaksi opname (ajukan / setujui); kosong = tanggal tersimpan / tanggal hitung
+    tanggal_transaksi: Optional[str] = None
 
 
 async def _ctx(db, session_id, bin_id, bin_barcode, material_id, item_barcode):
@@ -173,7 +177,7 @@ async def create_session(data: SessionCreateIn, request: Request):
                                    sub_id=data.sub_scope_id, sub_ids=data.sub_scope_ids, kinds=data.kinds,
                                    material_ids=data.material_ids, material_codes=data.material_codes,
                                    notes=data.notes, source=data.source, opening=data.opening,
-                                   with_areas=data.with_areas)
+                                   with_areas=data.with_areas, tanggal_transaksi=data.tanggal_transaksi or None)
     await log_activity(user.get("id", ""), user.get("name", ""), "opname_create", SESS,
                        f"Opname {doc['session_no']} {doc['scope_label']} ({len(doc['lines'])} baris, {doc['level']})")
     return {"id": doc["id"], "session_no": doc["session_no"], "level": doc["level"], "mode": doc["mode"],
@@ -308,7 +312,8 @@ async def submit_session(data: SessionRefIn, request: Request):
     user = await require_auth(request)
     db = get_db()
     sess = await eng.get_session(db, data.session_id, for_write=True)
-    sess = await eng.submit(db, user, sess, confirm_zero=data.confirm_zero, notes=data.notes)
+    sess = await eng.submit(db, user, sess, confirm_zero=data.confirm_zero, notes=data.notes,
+                            tanggal_transaksi=data.tanggal_transaksi)
     await log_activity(user.get("id", ""), user.get("name", ""), "opname_submit", SESS,
                        f"Opname {sess.get('session_no')} diajukan — {sess.get('summary')}")
     return await eng.session_view(db, sess)
@@ -321,7 +326,7 @@ async def approve_session(data: SessionRefIn, request: Request):
     db = get_db()
     sess = await eng.get_session(db, data.session_id, for_write=True)
     assert_can_approve(user, "menyetujui opname", sess)
-    sess = await eng.approve(db, user, sess)
+    sess = await eng.approve(db, user, sess, tanggal_transaksi=data.tanggal_transaksi)
     await log_activity(user.get("id", ""), user.get("name", ""), "opname_approve", SESS,
                        f"Opname {sess.get('session_no')} disetujui — {sess.get('summary')}")
     return await eng.session_view(db, sess)

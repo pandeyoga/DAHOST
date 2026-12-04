@@ -250,11 +250,13 @@ async def reverse_invoice_hpp(db, invoice: dict, user: dict | None) -> dict:
 # 4. STOK BERNILAI 0 DI-RESET HARGA BELI → JURNAL KOREKSI (butir 7)
 # ═════════════════════════════════════════════════════════════════════════════
 async def post_receipt_wac_gap(db, *, material_id: str, cost_result: dict | None, qty_in: float,
-                               cost_in: float, source_ref: str, memo: str, user: dict | None) -> dict | None:
+                               cost_in: float, source_ref: str, memo: str, user: dict | None,
+                               je_date=None) -> dict | None:
     """Jurnal Dr/Cr persediaan ↔ 5-1950 sebesar `wac_receipt_gap` (None bila tidak ada selisih).
 
     Dipanggil SESUDAH `accessory_valuation.apply_receipt_cost` di setiap pintu pembelian (GR, penerimaan
-    susulan, penerimaan manual). Tidak pernah melempar — kegagalan dikembalikan sebagai hasil posting."""
+    susulan, penerimaan manual). Tidak pernah melempar — kegagalan dikembalikan sebagai hasil posting.
+    `je_date` (30 Nov 2026, B6a): tanggal terima asli GR; kosong = hari ini WIB."""
     res = cost_result or {}
     gap = wac_receipt_gap(res.get("qty_before"), res.get("old_unit_cost"), qty_in, cost_in,
                           res.get("new_unit_cost"))
@@ -263,7 +265,8 @@ async def post_receipt_wac_gap(db, *, material_id: str, cost_result: dict | None
     try:
         from routes.rahaza_posting import post_inventory_value_gap
         return await post_inventory_value_gap(db, material_id=material_id, amount=gap, counter="adjustment",
-                                              source_ref=f"wacgap:{source_ref}", memo=memo, user=user or {})
+                                              source_ref=f"wacgap:{source_ref}", memo=memo, user=user or {},
+                                              je_date=je_date)
     except Exception as e:  # noqa: BLE001 — penerimaan sudah terjadi; kegagalan dicatat, bukan dilempar
         log.exception("jurnal koreksi stok bernilai 0 gagal (material=%s)", material_id)
         return {"ok": False, "error": str(e)}

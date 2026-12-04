@@ -12,14 +12,14 @@ from fastapi.responses import StreamingResponse
 from database import get_db
 from auth import require_auth, serialize_doc, log_activity
 from routes.rahaza_payroll_shared import (
-    _uid, _now, VALID_SCHEMES, VALID_PERIOD_TYPES, VALID_RUN_STATUS,
+    _uid, _now, VALID_SCHEMES, VALID_PERIOD_TYPES, VALID_RUN_STATUS, LABEL_STATUS_RUN,
     _get_applicable_allowances,
     _require_hr, _to_date, _date_range_filter,
     _generate_run_number, _compute_payslip_for_employee,
     employee_is_active, find_duplicate_run_conflicts,
     list_payment_cash_accounts, resolve_payment_account, parse_ymd,
     kasbon_deducted_elsewhere,
-    run_warnings, negative_net_slips, carry_manual_adjustments, check_segregation, apply_correction_trail,
+    run_warnings, peringatan_total, negative_net_slips, carry_manual_adjustments, check_segregation, apply_correction_trail,
 )
 from routes.rahaza_posting import post_payroll_run, payroll_deduction_totals
 from core.roles import FINANCE_ROLES, HR_ROLES
@@ -44,12 +44,15 @@ router = APIRouter(prefix="/api/rahaza", tags=["rahaza-payroll-runs"],
 
 @router.get("/payroll-runs")
 async def list_runs(request: Request, status: Optional[str] = None, limit: int = 50, skip: int = 0):
-    await require_auth(request)
+    user = await require_auth(request)
     db = get_db()
     q = {}
     if status:
         q["status"] = status
     rows = await db.rahaza_payroll_runs.find(q, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(500)
+    from routes.rahaza_payroll_shared import can_view_payroll_detail
+    if not can_view_payroll_detail(user):   # 30 Nov 2026 (pengguna): selain HR penggajian & pemilik hanya total
+        rows = [run_total_saja(r) for r in rows]
     return serialize_doc(rows)
 
 
@@ -229,12 +232,65 @@ async def get_run(run_id: str, request: Request):
         raise HTTPException(404, "Payroll run tidak ditemukan.")
     payslips = await db.rahaza_payslips.find({"run_id": run_id}, {"_id": 0}).sort("employee_code", 1).to_list(500)
     if mode == "transfer":
-        # Keuangan: total run + nilai transfer per karyawan, tanpa komponen slip / peringatan per orang.
-        safe_run = {k: v for k, v in run.items() if k not in ("warnings", "excluded_employees")}
-        return serialize_doc({"run": safe_run, "payslips": [], "transfers": await _transfer_rows(db, payslips),
-                              "detail_hidden": True})
+        # 30 Nov 2026 (pengguna): Finance/Accounting HANYA TOTAL — total per komponen (Cek gaji), jumlah staf, dan
+        # peringatan per jenis tanpa nama. Tidak ada nama, rekening, atau gaji per orang (dulu Q8: nilai transfer
+        # per karyawan). Daftar transfer per orang hanya untuk HR penggajian dan pemilik.
+        return serialize_doc({"run": run_total_saja(run), "payslips": [], "transfers": [],
+                              "ringkasan": ringkasan_komponen(payslips), "detail_hidden": True})
     return serialize_doc({"run": run, "payslips": payslips, "transfers": await _transfer_rows(db, payslips),
                           "detail_hidden": False})
+
+
+def ringkasan_komponen(payslips: list) -> dict:
+    """Total per komponen satu run (tanpa angka per orang): pendapatan & potongan per jenis."""
+    def jumlah(f):
+        return round(sum(float(s.get(f) or 0) for s in payslips))
+    return {"pendapatan": {"upah": jumlah("earnings_total"), "tunjangan": jumlah("allowance_total"),
+                           "lembur": jumlah("overtime_amount"), "penyesuaian": jumlah("manual_addition")},
+            "bruto": jumlah("gross_pay"), "potongan": payroll_deduction_totals(payslips), "bersih": jumlah("net_pay"),
+            "jumlah_staf": len(payslips)}
+
+
+# Isian dokumen run yang menyebut staf satu per satu — tidak dikirim ke Finance/Accounting (hanya total).
+_FIELD_PER_ORANG = ("excluded_employees", "kasbon_applied", "warnings")
+
+
+def run_total_saja(run: dict) -> dict:
+    """Dokumen run untuk Finance/Accounting & peran lain tanpa hak rincian: tanpa isian per orang; peringatan
+    dikelompokkan per jenis (jumlah staf, tanpa nama)."""
+    out = {k: v for k, v in run.items() if k not in _FIELD_PER_ORANG}
+    out["warnings"] = peringatan_total(run.get("warnings"))
+    return out
+_LABEL_POTONGAN_TOTAL = (("pph21", "PPh 21"), ("bpjs", "BPJS karyawan"), ("kasbon", "Kasbon"),
+                         ("other", "Potongan kehadiran & lainnya"), ("manual", "Potongan penyesuaian"))
+
+
+def _buku_ringkasan(run: dict, payslips: list):
+    """Buku kerja untuk Finance/Accounting (30 Nov 2026, pengguna): satu lembar total, tanpa baris per orang."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    rk = ringkasan_komponen(payslips)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ringkasan"
+    ws.append([f"Total gaji {run.get('run_number') or ''}"])
+    ws["A1"].font = Font(bold=True, size=12)
+    ws.append(["Periode", f"{run.get('period_from') or ''} s/d {run.get('period_to') or ''}"])
+    ws.append(["Jumlah staf", rk["jumlah_staf"]])
+    ws.append([])
+    p = rk["pendapatan"]
+    baris = [("Upah", p["upah"]), ("Tunjangan", p["tunjangan"]), ("Lembur", p["lembur"]),
+             ("Penyesuaian pendapatan", p["penyesuaian"]), ("Bruto", rk["bruto"])]
+    baris += [(label, round(rk["potongan"].get(k) or 0)) for k, label in _LABEL_POTONGAN_TOTAL]
+    baris += [("Total potongan", round(rk["bruto"] - rk["bersih"])), ("Gaji bersih", rk["bersih"])]
+    for label, nilai in baris:
+        ws.append([label, nilai])
+        ws.cell(row=ws.max_row, column=2).number_format = "#,##0"
+        if label in ("Bruto", "Total potongan", "Gaji bersih"):
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+    ws.column_dimensions["A"].width = 30
+    ws.column_dimensions["B"].width = 22
+    return wb
 
 
 async def _json_body(request: Request) -> dict:
@@ -256,7 +312,8 @@ async def recalculate_run(run_id: str, request: Request):
     if not run:
         raise HTTPException(404, "Payroll run tidak ditemukan.")
     if run.get("status") != "draft":
-        raise HTTPException(400, "Hanya run DRAFT yang bisa dihitung ulang.")
+        raise HTTPException(400, (f"Hanya proses gaji berstatus Draf yang bisa dihitung ulang (sekarang: {_label(run)}). "
+                                  "Kembalikan dulu ke Draf dengan alasan bila gajinya perlu diubah."))
     old_slips = await db.rahaza_payslips.find({"run_id": run_id}, {"_id": 0}).to_list(1000)
     emp_ids = [s["employee_id"] for s in old_slips if s.get("employee_id")]
     prof_map = {p["employee_id"]: p for p in await db.rahaza_payroll_profiles.find(
@@ -311,9 +368,16 @@ async def _apply_run_kasbon(db, run: dict, payslips: list, user: dict):
     try:
         from routes.dewi_kasbon import apply_payroll_deductions_core
         from routes.rahaza_payroll_rules import payroll_month   # 2026-11-09 (M2)
+        from routes.rahaza_payroll_shared import tanggal_cair_kasbon
+        # 30 Nov 2026: jurnal potongan tidak boleh bertanggal sebelum kasbon dicairkan (run draf lama bisa memotong
+        # kasbon yang cair sesudah akhir periode) → max(akhir periode, tanggal cair terakhir).
+        ids = list({d["kasbon_id"] for d in kasbon_deds})
+        cair = [tanggal_cair_kasbon(k) for k in await db.dewi_kasbon_requests.find(
+            {"id": {"$in": ids}}, {"_id": 0, "disbursement_date": 1, "disbursed_at": 1}).to_list(len(ids))]
+        je_date = max([str(run.get("period_to") or "")[:10]] + [c for c in cair if c])
         res = await apply_payroll_deductions_core(
             db, payroll_month(run.get("period_from"), run.get("period_to")), kasbon_deds, user,
-            run_id=run_id, run_number=run.get("run_number") or "", je_date=run.get("period_to"))
+            run_id=run_id, run_number=run.get("run_number") or "", je_date=je_date)
         await db.rahaza_payroll_runs.update_one({"id": run_id}, {"$set": {
             "kasbon_applied_at": _now(), "kasbon_applied": res.get("results"),
             "kasbon_apply_error": res.get("message")}})
@@ -332,26 +396,177 @@ async def payment_cash_accounts(request: Request):
     return await list_payment_cash_accounts(get_db())
 
 
-@router.post("/payroll-runs/{run_id}/finalize")
-async def finalize_run(run_id: str, request: Request):
+# ── 30 Nov 2026 (owner): alur gaji Draf → Diajukan (HR) → Dicek (Accounting) → Final (pemilik) → Dibayar ──────────
+# Tiap langkah = kotak centang sendiri (data/module_catalog.ENDPOINT_RULES). "Kembalikan dengan alasan" hanya sebelum
+# final; sesudah final satu-satunya jalan = pembatalan K34 (HR mengajukan, Keuangan menyetujui).
+KUNCI_CEK = "mod.hr_payroll_check.approve"
+KUNCI_FINAL = "mod.hr_payroll_final.approve"
+KUNCI_BAYAR = "mod.fin_pencairan.approve"
+_KEMBALI_KE = {"submitted": "draft", "checked": "submitted"}
+# Tinjauan 30 Nov: Setujui final memegang kunci ini selama jurnal & kasbon diproses; Ajukan/Cek/Kembalikan menunggu.
+KUNCI_ALUR = "alur_lock"
+SEDANG_DIPROSES = ("Proses gaji ini baru saja diubah atau sedang disetujui pengguna lain. Muat ulang halaman lalu "
+                   "periksa statusnya.")
+
+
+def _label(run: dict) -> str:
+    st = run.get("status") or "draft"
+    return LABEL_STATUS_RUN.get(st, st)
+
+
+async def _require_kunci(request: Request, *kunci: str, apa: str, peran_lama=()) -> dict:
+    """Penjaga langkah alur gaji: centang langkah itu (atau peran super). Gerbang modul sudah memeriksanya; di sini
+    untuk pemanggilan langsung dan pesan yang menyebut kotak centangnya."""
+    from core.authz import boleh_centang, pesan_centang
+    user = await require_auth(request)
+    if boleh_centang(user, *kunci, peran_lama=peran_lama):
+        return user
+    raise HTTPException(403, pesan_centang(user, *kunci, apa=apa))
+
+
+def _jejak(langkah: str, user: dict, **extra) -> dict:
+    return {"langkah": langkah, "oleh": user.get("id"), "oleh_nama": user.get("name", ""), "pada": _now(), **extra}
+
+
+async def staf_tanpa_catatan(db, payslips: list) -> list:
+    """Slip yang masih punya hari kerja tanpa catatan absen padahal aturan kelompoknya "HR wajib memilih"."""
+    from routes.rahaza_payroll_shared import aturan_slip
+    # Tinjauan 30 Nov: `tanpa_catatan` slip hanya sampai tanggal slip DIHITUNG; rincian harian menandai sisa hari
+    # periode juga → hari yang sudah lewat (≤ hari ini) dari `harian` ikut, supaya run lama tidak lolos Ajukan.
+    hari_ini = today_wib().isoformat()
+    out = []
+    for s in payslips:
+        hari = sorted({d for d in (s.get("tanpa_catatan") or []) if d}
+                      | {h.get("tanggal") for h in (s.get("harian") or [])
+                         if h.get("status") == "tanpa_catatan" and str(h.get("tanggal") or "") <= hari_ini})
+        if hari and (await aturan_slip(db, s)).get("tanpa_catatan") == "hr_wajib_pilih":
+            out.append({"employee_id": s.get("employee_id"), "employee_name": s.get("employee_name") or "",
+                        "hari": len(hari), "tanggal": hari})
+    return out
+
+
+def _tolak_minus(payslips: list, awalan: str):
+    neg = negative_net_slips(payslips)
+    if neg:
+        rows = "; ".join(f"{n['employee_name']} (Rp {n['net_pay']:,.0f})".replace(",", ".") for n in neg)
+        raise HTTPException(400, (f"{awalan}: {len(neg)} karyawan bergaji bersih minus — {rows}. "
+                                  "Kurangi potongan lewat tombol Adj atau perbaiki datanya, lalu Hitung ulang."))
+
+
+@router.post("/payroll-runs/{run_id}/submit")
+async def submit_run(run_id: str, request: Request):
+    """Ajukan ke Accounting (HR, centang Penggajian › Ubah). Ditolak selama masih ada hari tanpa catatan yang wajib
+    dipilih HR, atau ada gaji bersih minus."""
     user = await _require_hr(request)
     db = get_db()
     run = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0})
     if not run:
-        raise HTTPException(404, "Payroll run tidak ditemukan.")
+        raise HTTPException(404, "Proses gaji tidak ditemukan.")
     if run.get("status") != "draft":
-        raise HTTPException(400, f"Run sudah ber-status '{run.get('status')}', tidak bisa finalize.")
+        raise HTTPException(400, f"Hanya proses gaji berstatus Draf yang bisa diajukan (sekarang: {_label(run)}).")
+    payslips = await db.rahaza_payslips.find({"run_id": run_id}, {"_id": 0}).to_list(1000)
+    tanpa = await staf_tanpa_catatan(db, payslips)
+    if tanpa:
+        rows = "; ".join(f"{t['employee_name']} ({t['hari']} hari)" for t in tanpa[:10])
+        lagi = f"; dan {len(tanpa) - 10} staf lain" if len(tanpa) > 10 else ""
+        raise HTTPException(400, (
+            f"Belum bisa diajukan: {len(tanpa)} staf masih punya {sum(t['hari'] for t in tanpa)} hari kerja tanpa "
+            f"catatan absen — {rows}{lagi}. Pilih statusnya (alpa, hadir, izin, atau sakit) di daftar Hari tanpa "
+            "catatan, lalu Hitung ulang."))
+    _tolak_minus(payslips, "Belum bisa diajukan")
+    now = _now()
+    from core import doc_lock
+    res = await db.rahaza_payroll_runs.update_one({"id": run_id, "status": "draft", **doc_lock.lock_free(KUNCI_ALUR)}, {
+        "$set": {"status": "submitted", "submitted_at": now, "submitted_by": user["id"],
+                 "submitted_by_name": user.get("name", ""), "updated_at": now},
+        "$push": {"alur": _jejak("diajukan", user)}})
+    doc_lock.require_matched(res, SEDANG_DIPROSES)
+    await log_activity(user["id"], user.get("name", ""), "submit", "rahaza.payroll_run", run.get("run_number") or "")
+    return serialize_doc(await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0}))
+
+
+@router.post("/payroll-runs/{run_id}/check")
+async def check_run(run_id: str, request: Request):
+    """Cek gaji oleh Accounting (centang "Pemeriksaan Gaji oleh Accounting"). Pembuat/pengaju tidak mengecek sendiri."""
+    user = await _require_kunci(request, KUNCI_CEK, apa="memeriksa gaji", peran_lama=FINANCE_ROLES)
+    db = get_db()
+    run = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0})
+    if not run:
+        raise HTTPException(404, "Proses gaji tidak ditemukan.")
+    if run.get("status") != "submitted":
+        raise HTTPException(400, f"Hanya proses gaji berstatus Diajukan yang bisa dicek (sekarang: {_label(run)}).")
+    body = await _json_body(request)
+    sod = check_segregation(run, user, "check", body.get("override_reason"), oleh=("created_by", "submitted_by"))
+    now = _now()
+    catatan = str(body.get("catatan") or "").strip()[:500]
+    st = {"status": "checked", "checked_at": now, "checked_by": user["id"], "checked_by_name": user.get("name", ""),
+          "checked_note": catatan, "updated_at": now}
+    if sod:
+        st["sod_overrides"] = list(run.get("sod_overrides") or []) + [sod]
+    from core import doc_lock
+    res = await db.rahaza_payroll_runs.update_one({"id": run_id, "status": "submitted", **doc_lock.lock_free(KUNCI_ALUR)}, {
+        "$set": st, "$push": {"alur": _jejak("dicek", user, catatan=catatan)}})
+    doc_lock.require_matched(res, SEDANG_DIPROSES)
+    await log_activity(user["id"], user.get("name", ""), "check", "rahaza.payroll_run", run.get("run_number") or "")
+    return serialize_doc(await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0}))
+
+
+@router.post("/payroll-runs/{run_id}/return")
+async def return_run(run_id: str, request: Request):
+    """Kembalikan satu langkah dengan alasan: Diajukan → Draf, Dicek → Diajukan (Accounting atau pemilik).
+    Sesudah final tidak bisa — gunakan pembatalan K34."""
+    user = await _require_kunci(request, KUNCI_CEK, KUNCI_FINAL, apa="mengembalikan proses gaji",
+                                peran_lama=FINANCE_ROLES)
+    db = get_db()
+    run = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0})
+    if not run:
+        raise HTTPException(404, "Proses gaji tidak ditemukan.")
+    status = run.get("status") or "draft"
+    if status == "finalized":
+        raise HTTPException(400, ("Gaji ini sudah final, jadi tidak bisa dikembalikan. Batalkan proses gajinya "
+                                  "(diajukan HR, disetujui Keuangan; jurnal dibalik), lalu buat ulang."))
+    if status not in _KEMBALI_KE:
+        raise HTTPException(400, f"Proses gaji berstatus {_label(run)} tidak bisa dikembalikan.")
+    body = await _json_body(request)
+    alasan = str(body.get("alasan") or body.get("reason") or "").strip()
+    if not alasan:
+        raise HTTPException(400, "Isi alasan pengembalian supaya yang menerima tahu apa yang harus diperbaiki.")
+    ke, now = _KEMBALI_KE[status], _now()
+    st = {"status": ke, "updated_at": now, "returned_at": now, "returned_by": user["id"],
+          "returned_by_name": user.get("name", ""), "return_reason": alasan[:500]}
+    if status == "checked":
+        st.update(checked_at=None, checked_by=None, checked_by_name=None, checked_note="")
+    else:
+        st.update(submitted_at=None, submitted_by=None, submitted_by_name=None)
+    from core import doc_lock
+    res = await db.rahaza_payroll_runs.update_one({"id": run_id, "status": status, **doc_lock.lock_free(KUNCI_ALUR)}, {
+        "$set": st, "$push": {"alur": _jejak("dikembalikan", user, alasan=alasan[:500], dari=status, ke=ke)}})
+    doc_lock.require_matched(res, SEDANG_DIPROSES)
+    await log_activity(user["id"], user.get("name", ""), "return", "rahaza.payroll_run",
+                       f"{run.get('run_number') or ''} — {alasan[:120]}")
+    return serialize_doc(await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0}))
+
+
+@router.post("/payroll-runs/{run_id}/finalize")
+async def finalize_run(run_id: str, request: Request):
+    # 30 Nov 2026: Setujui final = centang "Persetujuan Final Gaji (Pemilik)", hanya dari status Dicek Accounting.
+    user = await _require_kunci(request, KUNCI_FINAL, apa="menyetujui gaji (final)")
+    db = get_db()
+    run = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0})
+    if not run:
+        raise HTTPException(404, "Payroll run tidak ditemukan.")
+    if run.get("status") in ("finalized", "cancelled"):
+        raise HTTPException(400, f"Proses gaji sudah {_label(run)}, tidak bisa disetujui lagi.")
+    if run.get("status") != "checked":
+        raise HTTPException(400, (f"Gaji belum dicek Accounting (sekarang: {_label(run)}). Urutannya: Ajukan (HR) → "
+                                  "Cek gaji (Accounting) → Setujui final (pemilik)."))
     body = await _json_body(request)
     # 2026-11-06 (Tahap 2, K25): pembuat run tidak memfinalisasi sendiri (admin/owner boleh dengan alasan).
     sod = check_segregation(run, user, "finalize", body.get("override_reason") or body.get("reason"))
     # Recalc totals dari payslips (in case deductions diubah)
     payslips = await db.rahaza_payslips.find({"run_id": run_id}, {"_id": 0}).to_list(500)
     # 2026-11-06 (Tahap 2): gaji bersih minus diblokir — daftar karyawannya disebut.
-    neg = negative_net_slips(payslips)
-    if neg:
-        rows = "; ".join(f"{n['employee_name']} (Rp {n['net_pay']:,.0f})".replace(",", ".") for n in neg)
-        raise HTTPException(400, (f"Finalisasi ditolak: {len(neg)} karyawan bergaji bersih minus — {rows}. "
-                                  "Kurangi potongan lewat tombol Adj atau perbaiki datanya, lalu Hitung ulang."))
+    _tolak_minus(payslips, "Finalisasi ditolak")
     # Tahap 1: satu cicilan kasbon per bulan hanya untuk satu run (run draft lama bisa masih dobel).
     dup_kasbon = await kasbon_deducted_elsewhere(db, run, payslips)
     if dup_kasbon:
@@ -381,6 +596,18 @@ async def finalize_run(run_id: str, request: Request):
     totals["bpjs_employer_totals"] = {"kes": er_kes, "tk": er_tk, "total": round(er_kes + er_tk, 2)}
     totals["bpjs_employer_journal"] = bool(bpjs_cfg.get("employer_contribution_journal"))
 
+    from core import doc_lock
+    kunci = await doc_lock.claim(db, "rahaza_payroll_runs", run_id, field=KUNCI_ALUR, extra={"status": "checked"},
+                                 actor=user, busy=SEDANG_DIPROSES)
+    try:
+        return await _finalize_terkunci(db, run, run_id, user, sod, payslips, totals, kunci)
+    finally:
+        await doc_lock.release(db, "rahaza_payroll_runs", run_id, kunci, field=KUNCI_ALUR)
+
+
+async def _finalize_terkunci(db, run: dict, run_id: str, user: dict, sod, payslips: list, totals: dict, kunci: str):
+    """Bagian Setujui final yang berjalan di bawah kunci alur (jurnal gaji → status final → kasbon → kabar)."""
+    from core import doc_lock
     # ── 2026-11-02 (P5 butir 3): JURNAL DULU, status final SESUDAH jurnal sukses.
     # Dulu status 'finalized' ditulis lebih dulu lalu jurnal dicoba; bila jurnal ditolak (mis. tanggal
     # >31 hari ke depan, komponen potongan tak konsisten) run tetap 'finalized' TANPA jurnal dan kasbon
@@ -398,7 +625,8 @@ async def finalize_run(run_id: str, request: Request):
             "post_error": err, "post_error_at": _now(), "updated_at": _now()}})
         raise HTTPException(400, (
             f"Finalisasi DIBATALKAN — jurnal gaji gagal diposting: {err} "
-            "Run tetap DRAFT dan potongan kasbon belum dicatat. Perbaiki penyebabnya lalu finalisasi ulang."))
+            "Proses gaji tetap berstatus Dicek Accounting dan potongan kasbon belum dicatat. Perbaiki penyebabnya "
+            "lalu setujui ulang."))
 
     fin_set = {
         **totals,
@@ -410,7 +638,10 @@ async def finalize_run(run_id: str, request: Request):
     }
     if sod:
         fin_set["sod_overrides"] = list(run.get("sod_overrides") or []) + [sod]
-    await db.rahaza_payroll_runs.update_one({"id": run_id, "status": "draft"}, {"$set": fin_set})
+    fin_set["post_error"] = None      # tinjauan 30 Nov: galat posting lama tidak tertinggal sesudah sukses
+    doc_lock.require_matched(await db.rahaza_payroll_runs.update_one(
+        {"id": run_id, "status": "checked", KUNCI_ALUR: kunci},
+        {"$set": fin_set, "$push": {"alur": _jejak("final", user)}}), SEDANG_DIPROSES)
     await log_activity(user["id"], user.get("name", ""), "finalize", "rahaza.payroll_run",
                        (run.get("run_number") or "") + (f" — pengecualian pemisahan tugas: {sod['reason']}" if sod else ""))
     # 2026-11-06 (Tahap 2): absensi periode ini kini terkunci (is_attendance_locked); koreksi absen periode
@@ -501,7 +732,7 @@ async def pay_payroll_run(run_id: str, request: Request):
     Dr 2-1200 Hutang Gaji / Cr [bank_account_code].
     Body: { payment_date, bank_account_code, payment_method, notes }
     """
-    user = await _require_hr(request)
+    user = await _require_kunci(request, KUNCI_BAYAR, apa="membayar gaji", peran_lama=FINANCE_ROLES)
     db   = get_db()
     body = await request.json()
 
@@ -567,8 +798,9 @@ async def void_payroll_payment_endpoint(run_id: str, request: Request):
     Batalkan jurnal pembayaran gaji (void payment JE).
     Hanya bisa dilakukan jika payment JE masih aktif.
     Body: { reason }
+    30 Nov 2026: batal bayar = centang yang sama dengan Bayar (Keuangan › Pembayaran & Pencairan Uang).
     """
-    user = await _require_hr(request)
+    user = await _require_kunci(request, KUNCI_BAYAR, apa="membatalkan pembayaran gaji", peran_lama=FINANCE_ROLES)
     db   = get_db()
     body = await request.json()
     reason = body.get("reason") or "Pembatalan pembayaran gaji"
@@ -646,7 +878,7 @@ async def pay_bpjs(run_id: str, request: Request):
     Dr Hutang BPJS lembaga (2-1501 Kes / 2-1502 TK; run lama 2-1500) / Cr rekening kas/bank dipilih.
     Body: { agency: 'kes'|'tk', cash_account_id | bank_account_code, payment_date (YYYY-MM-DD), notes }
     """
-    user = await _require_hr(request)
+    user = await _require_kunci(request, KUNCI_BAYAR, apa="membayar BPJS", peran_lama=FINANCE_ROLES)
     db   = get_db()
     body = await request.json()
     agency = (body.get("agency") or "").strip().lower()
@@ -732,7 +964,7 @@ async def pay_pph21(run_id: str, request: Request):
     Dr 2-1301 Hutang PPh21 / Cr [bank_code].
     Body: { payment_date, bank_account_code, notes }
     """
-    user = await _require_hr(request)
+    user = await _require_kunci(request, KUNCI_BAYAR, apa="membayar PPh 21", peran_lama=FINANCE_ROLES)
     db   = get_db()
     body = await request.json()
     run  = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0})
@@ -795,8 +1027,10 @@ async def pay_pph21(run_id: str, request: Request):
 async def void_obligation_payment(run_id: str, request: Request):
     """2026-11-02 (K34): batalkan jurnal pembayaran BPJS (per lembaga) atau PPh21 — pola yang SAMA dengan
     void-payment gaji. Diperlukan sebelum run FINAL boleh dibatalkan.
-    Body: { type: 'bpjs'|'pph21', agency: 'kes'|'tk' (untuk bpjs), reason }"""
-    user = await _require_hr(request)
+    Body: { type: 'bpjs'|'pph21', agency: 'kes'|'tk' (untuk bpjs), reason }
+    30 Nov 2026: centang yang sama dengan Bayar (Keuangan › Pembayaran & Pencairan Uang)."""
+    user = await _require_kunci(request, KUNCI_BAYAR, apa="membatalkan pembayaran BPJS/PPh 21",
+                                peran_lama=FINANCE_ROLES)
     db = get_db()
     body = await request.json()
     kind = (body.get("type") or "").strip().lower()
@@ -1023,7 +1257,7 @@ async def cancel_run(run_id: str, request: Request):
 async def export_run_excel(run_id: str, request: Request):
     """Export payroll run ke Excel — 1 sheet rekapitulasi + 1 sheet per karyawan + data transfer bank.
 
-    2026-11-09 (Q8): Keuangan (tanpa hak rincian gaji) hanya menerima lembar "Data Transfer Bank"."""
+    30 Nov 2026 (pengguna): Finance/Accounting (tanpa hak rincian gaji) hanya menerima lembar "Ringkasan" (total)."""
     _, mode = await _payroll_view_mode(request)
     db = get_db()
     run = await db.rahaza_payroll_runs.find_one({"id": run_id}, {"_id": 0})
@@ -1032,6 +1266,15 @@ async def export_run_excel(run_id: str, request: Request):
     payslips = await db.rahaza_payslips.find(
         {"$or": [{"run_id": run_id}, {"payroll_run_id": run_id}]}, {"_id": 0}
     ).sort("employee_code", 1).to_list(500)
+    if mode == "transfer":
+        # 30 Nov 2026 (pengguna): Finance/Accounting hanya TOTAL — satu lembar Ringkasan (tanpa rekap per orang,
+        # slip, maupun data transfer bank per karyawan).
+        buf = io.BytesIO()
+        _buku_ringkasan(run, payslips).save(buf)
+        buf.seek(0)
+        nama = f"total_gaji_{str(run.get('run_number') or run_id).replace('/', '-')}.xlsx"
+        return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                 headers={"Content-Disposition": f'attachment; filename="{nama}"'})
 
     # ── Style helpers ────────────────────────────────────────────────────────
     BG_HEADER   = PatternFill("solid", fgColor="1A3A5C")   # Navy gelap
@@ -1390,11 +1633,6 @@ async def export_run_excel(run_id: str, request: Request):
     _cell(ws3, tr3, 5, total_net, font=FG_DARK_B, fill=BG_TOTAL, align=RIGHT, border=BORDER_MED, num_fmt=IDR_FMT)
     ws3.row_dimensions[tr3].height = 20
 
-    if mode == "transfer":   # Q8: Keuangan — tanpa rekap komponen & slip per karyawan
-        for title in ("Rekapitulasi", "Slip Individual"):
-            if title in wb.sheetnames:
-                wb.remove(wb[title])
-
     # ── Stream ke response ────────────────────────────────────────────────────
     buf = io.BytesIO()
     wb.save(buf)
@@ -1434,16 +1672,15 @@ async def export_run_csv(run_id: str, request: Request):
 
     buf = io.StringIO()
     w = csv.writer(buf)
-    if mode == "transfer":
-        w.writerow(["run_number", "period_from", "period_to", "employee_code", "employee_name", "bank_name",
-                    "bank_account_number", "net_pay"])
-        for t in await _transfer_rows(db, payslips):
-            w.writerow([run.get("run_number"), run.get("period_from"), run.get("period_to"), t["employee_code"],
-                        t["employee_name"], t["bank_name"], t["bank_account_number"], t["net_pay"]])
+    if mode == "transfer":   # 30 Nov 2026 (pengguna): Finance/Accounting hanya TOTAL — satu baris
+        rk = ringkasan_komponen(payslips)
+        w.writerow(["run_number", "period_from", "period_to", "jumlah_staf", "bruto", "potongan", "bersih"])
+        w.writerow([run.get("run_number"), run.get("period_from"), run.get("period_to"), rk["jumlah_staf"],
+                    rk["bruto"], round(rk["bruto"] - rk["bersih"]), rk["bersih"]])
         buf.seek(0)
         safe_num = str(run.get("run_number") or run_id).replace("/", "-")
         return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
-                                 headers={"Content-Disposition": f'attachment; filename="transfer_{safe_num}.csv"'})
+                                 headers={"Content-Disposition": f'attachment; filename="total_gaji_{safe_num}.csv"'})
     w.writerow([
         "run_number", "period_from", "period_to",
         "employee_code", "employee_name", "pay_scheme",
