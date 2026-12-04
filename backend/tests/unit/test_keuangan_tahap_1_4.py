@@ -128,6 +128,9 @@ def test_uang_muka_dari_rekening_dan_sisa_kembali_ke_rekening_pilihan(db, adv_en
     # pertanggungjawaban: nota 380 + sisa 120 dikembalikan ke Kas Kecil
     run(pc.settle_advance(adv["id"], pc.AdvanceSettleIn(items=[pc.SettleItem(account_code="6-2400", amount=380)],
                                                         returned_amount=120, settle_date="2026-11-03",
+                                                        # tanggal uang kembali eksplisit: kosong = hari ini (PR #126), uji ini
+                                                        # tidak boleh bergantung pada tanggal saat dijalankan
+                                                        tanggal_kembali="2026-11-03",
                                                         return_cash_account_id="kk"), FIN))
     lines = {(ln["account_code"], ln["debit"], ln["credit"]) for ln in posted[1]["lines"]}
     assert lines == {("6-2400", 380, 0), ("1-1101", 120, 0), ("1-1610", 0, 500)}
