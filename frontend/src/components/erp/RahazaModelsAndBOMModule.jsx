@@ -68,7 +68,23 @@ const COUNT_ENDPOINTS = {
   colors: '/rahaza/colors',
 };
 
-const countOf = (d) => (Array.isArray(d) ? d.length : (d?.total ?? d?.pagination?.total ?? (Array.isArray(d?.items) ? d.items.length : null)));
+// Isi tiap tab. 5 Des 2026 (owner: "sku price secara otomatis membuat request terus … search-nya jadi kosong dan
+// kembali tidak terfilter"): peta ini DULU dibuat di dalam badan komponen, jadi setiap kali halaman digambar ulang
+// (data akun dimuat ulang, angka tab datang) fungsi tab menjadi komponen BARU → React memasang ulang isi tab dari
+// awal: kata pencarian, saringan, dan isian yang belum disimpan hilang, lalu daftar dimuat lagi tanpa saringan.
+// Di tingkat modul, identitasnya tetap.
+const TAB_COMPONENTS = {
+  models: (p) => <RahazaModelsModule {...p} embedded />,
+  categories: ({ token }) => <RahazaProductCategoriesModule token={token} />,
+  variants: ({ token }) => <RahazaVariantsModule token={token} />,
+  prices: ({ token }) => <SkuPriceModule token={token} />,
+  bom: (p) => <RahazaBOMModuleV2 {...p} />,
+  fill: (p) => <RahazaMasterFillModule {...p} />,
+  sizes: (p) => <RahazaSizesModule {...p} />,
+  colors: ({ token }) => <RahazaColorsModule token={token} />,
+};
+
+const countOf = (d) =>(Array.isArray(d) ? d.length : (d?.total ?? d?.pagination?.total ?? (Array.isArray(d?.items) ? d.items.length : null)));
 
 // Tahap 9 (7 Nov 2026): `renderPage` (dari hubs/ProductionMasterProductHub) — Portal Produksi memakai cetakan
 // PageLayout milik halaman; kepala buatan sendiri di bawah hanya untuk varian RnD.
@@ -112,19 +128,9 @@ export default function RahazaModelsAndBOMModule({ token, user, headers, userRol
 
   // Standar UI/UX v2 (8 Nov 2026): cetakan PageLayout + tab standar HubTabs (dulu kepala bercahaya dengan ikon,
   // eyebrow, dan deret tombol buatan yang berlagak tab). Tab & isi sama; angka tiap tab tetap tampil di labelnya.
-  const COMP = {
-    models: (p) => <RahazaModelsModule {...p} embedded />,
-    categories: () => <RahazaProductCategoriesModule token={token} />,
-    variants: () => <RahazaVariantsModule token={token} />,
-    prices: () => <SkuPriceModule token={token} />,
-    bom: (p) => <RahazaBOMModuleV2 {...p} />,
-    fill: (p) => <RahazaMasterFillModule {...p} />,
-    sizes: (p) => <RahazaSizesModule {...p} />,
-    colors: () => <RahazaColorsModule token={token} />,
-  };
   const hubTabs = TABS.map((t) => {
     const n = t.count ? counts[t.count] : null;
-    return { key: t.key, label: n !== null && n !== undefined ? `${t.label} (${n})` : t.label, Component: COMP[t.key], props: shared };
+    return { key: t.key, label: n !== null && n !== undefined ? `${t.label} (${n})` : t.label, Component: TAB_COMPONENTS[t.key], props: shared };
   });
   return (
     <PageLayout testId={`models-bom-module-${variant}`} title={V.title} subtitle={V.subtitle}
