@@ -196,3 +196,52 @@ def test_lepas_tahan(env):
     n = run(P.lepas_tahan(db, "b1", [db[B.BATCH].docs[0]["baris"][0]["id"]], FIN))
     assert n == 1
     assert [r["status_cair"] for r in db[B.BATCH].docs[0]["baris"]] == ["menunggu", "ditahan"]
+
+
+# ── tinjauan akhir (7 Des) ──
+def test_cair_bersamaan_tidak_membayar_dua_kali(env, monkeypatch):
+    """Dua permintaan cair untuk orang yang sama berjalan bersamaan: satu berhasil, satu 409, baris tetap 'cair'."""
+    db = env["db"]
+    asli = P.setelan_pencairan
+
+    async def setelan_lambat(db_):
+        await asyncio.sleep(0)            # titik giliran: keduanya sudah membaca baris "menunggu"
+        return await asli(db_)
+    monkeypatch.setattr(P, "setelan_pencairan", setelan_lambat)
+
+    async def dua():
+        return await asyncio.gather(*(P.cairkan(db, "u-a", tanggal=TGL, cash_account_id="c1", user=FIN) for _ in range(2)),
+                                    return_exceptions=True)
+    hasil = run(dua())
+    ok = [h for h in hasil if isinstance(h, dict)]
+    gagal = [h for h in hasil if isinstance(h, HTTPException)]
+    assert len(ok) == 1 and len(gagal) == 1 and gagal[0].status_code == 409
+    assert len(env["jes"]) == 1 and len(db[P.PAYOUT].docs) == 1
+    baris = db[B.BATCH].docs[0]["baris"][0]
+    assert baris["status_cair"] == "cair" and baris["payout_id"] == ok[0]["id"]
+
+
+def test_cair_harus_sama_dengan_yang_dilihat(env):
+    db = env["db"]
+    rid = db[B.BATCH].docs[0]["baris"][0]["id"]
+    with pytest.raises(HTTPException) as e:
+        run(P.cairkan(db, "u-a", tanggal=TGL, cash_account_id="c1", user=FIN, harap_bruto=900_000, harap_baris_ids=[rid]))
+    assert e.value.status_code == 409 and env["jes"] == []
+    p = run(P.cairkan(db, "u-a", tanggal=TGL, cash_account_id="c1", user=FIN, harap_bruto=1_000_000, harap_baris_ids=[rid]))
+    assert p["bruto"] == 1_000_000
+
+
+def test_perkiraan_pph_dan_neto_sebelum_cair(env):
+    db = env["db"]
+    rows = P.ringkas_penerima(db[B.BATCH].docs, dict(P.PENCAIRAN_BAWAAN), date(2026, 12, 7))
+    rows = run(P.lengkapi_perkiraan(db, rows))
+    assert (rows[0]["pph21_perkiraan"], rows[0]["neto_perkiraan"]) == (45_000, 955_000)
+
+
+def test_label_pph_slip_menyebut_insentif():
+    fig = {"tax_month": "2026-11", "taxable": 1_000_000.0, "sumber": "insentif_marketing"}
+    lain = {"tax_month": "2026-10", "taxable": 2_000_000.0, "sumber": "insentif_marketing"}
+    assert shared.insentif_bulan_pajak([fig, lain], "2026-11") == 1_000_000
+    assert shared.label_pph21_insentif("PPh21 TER A (0,75%) — TK/0", [fig, lain], "2026-11") == (
+        "PPh21 TER A (0,75%) — TK/0 · termasuk insentif Marketing dibayar terpisah Rp1.000.000")
+    assert shared.label_pph21_insentif("PPh21 TER A", [lain], "2026-11") == "PPh21 TER A"

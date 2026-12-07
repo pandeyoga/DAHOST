@@ -2,6 +2,7 @@
 // isian skema (pesan sama dengan server), kalimat ringkas skema.
 import {
   LABEL_STATUS_PENERIMA, bolehCair, jumlahDitahan, periksaSkema, ringkasPerPenerima, ringkasSkema, skemaKosong,
+  teksPencairanSkema,
 } from '../insentifMarketing';
 
 describe('ringkasan per penerima', () => {
@@ -72,5 +73,18 @@ describe('pencairan', () => {
   it('jumlah baris ditahan di batch', () => {
     expect(jumlahDitahan({ baris: [{ status_cair: 'ditahan' }, { status_cair: 'menunggu' }, { status_cair: 'ditahan' }] })).toBe(2);
     expect(jumlahDitahan(null)).toBe(0);
+  });
+});
+
+describe('pencairan khusus skema', () => {
+  it('kosong = ikut setelan umum', () => {
+    expect(teksPencairanSkema({})).toBe('');
+    expect(teksPencairanSkema({ tanggal_cair: null, minimum: null, tahan_sampai_dilepas: null })).toBe('');
+  });
+  it('kalimat setelan yang terisi', () => {
+    expect(teksPencairanSkema({ tanggal_cair: 10, minimum: 500000, tahan_sampai_dilepas: true }))
+      .toBe('Cair tanggal 10 · minimum Rp500.000 · ditahan sampai dilepas');
+    expect(teksPencairanSkema({ frekuensi: 'tiap_n_bulan', n_bulan: 3, tahan_sampai_dilepas: false }))
+      .toBe('Tiap 3 bulan · tidak ditahan');
   });
 });

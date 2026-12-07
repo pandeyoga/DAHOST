@@ -164,6 +164,9 @@ async def _batch_disetujui(db, periode: Optional[str] = None) -> list:
 async def susun_koreksi(db, periode: str) -> tuple:
     """Selisih bulan yang sudah disetujui (``MUNDUR_KOREKSI`` bulan ke belakang) → (baris koreksi, peringatan)."""
     disetujui = await _batch_disetujui(db)
+    # Tinjauan akhir 7 Des: koreksi yang sudah ada di batch LAIN — disetujui maupun masih draf — dihitung "tercatat",
+    # supaya bulan yang masih draf dan bulan sesudahnya tidak sama-sama memuat koreksi yang sama.
+    lain = [b for b in await db[BATCH].find({"periode": {"$ne": periode}}, {"_id": 0, "periode": 1, "baris": 1}).to_list(500)]
     baris, peringatan = [], []
     for n in range(1, MUNDUR_KOREKSI + 1):
         asal = geser(periode, -n)
@@ -185,7 +188,7 @@ async def susun_koreksi(db, periode: str) -> tuple:
                 kunci = (r["skema_id"], r["toko_id"], p["user_id"])
                 tercatat = sum(int(x.get("nominal") or 0) for x in b.get("baris") or []
                                if x.get("jenis") == "toko" and (x.get("skema_id"), x.get("toko_id"), x.get("penerima_id")) == kunci)
-                tercatat += sum(int(x.get("nominal") or 0) for o in disetujui if o.get("periode") != periode
+                tercatat += sum(int(x.get("nominal") or 0) for o in lain
                                 for x in o.get("baris") or []
                                 if x.get("jenis") == "koreksi" and x.get("koreksi_dari") == asal
                                 and (x.get("skema_id"), x.get("toko_id"), x.get("penerima_id")) == kunci)
@@ -242,7 +245,7 @@ async def hitung_draf(db, periode: str, user: dict, hari_ini: Optional[date] = N
         "baris": baris, "rincian_toko": rincian, "total": int(sum(r["nominal"] for r in baris)),
         "peringatan": peringatan, "skema_snap": snap,
         "dihitung_oleh": user.get("id"), "dihitung_oleh_nama": user.get("name") or user.get("email") or "",
-        "dihitung_pada": _now(), "updated_at": _now(),
+        "dihitung_pada": _now(), "updated_at": _now(), "versi_hitung": _uid(),
     }
     if lama:
         await db[BATCH].update_one({"id": lama["id"], "status": "draf"}, {"$set": doc})
@@ -254,7 +257,7 @@ async def hitung_draf(db, periode: str, user: dict, hari_ini: Optional[date] = N
 
 
 # ── setujui ──────────────────────────────────────────────────────────────────────────────────────────────────────
-async def setujui(db, batch_id: str, user: dict) -> dict:
+async def setujui(db, batch_id: str, user: dict, harap_versi: Optional[str] = None) -> dict:
     """Setujui draf: kunci batch + jurnal akrual bertanggal akhir bulan Marketing (pemisahan tugas: penghitung ≠
     penyetuju kecuali peran super). Ditolak bila bulan buku itu sudah ditutup/dikunci."""
     from core.approval_route import is_super_approver
@@ -269,6 +272,8 @@ async def setujui(db, batch_id: str, user: dict) -> dict:
     bulan = nama_bulan(doc["periode"])
     if doc.get("status") != "draf":
         raise HTTPException(409, f"Insentif {bulan} sudah disetujui.")
+    if harap_versi and doc.get("versi_hitung") and harap_versi != doc["versi_hitung"]:
+        raise HTTPException(409, f"Insentif {bulan} baru saja dihitung ulang — muat ulang, periksa angkanya, lalu setujui.")
     if doc.get("dihitung_oleh") and doc.get("dihitung_oleh") == user.get("id") and not is_super_approver(user):
         raise HTTPException(403, "Yang menghitung insentif tidak boleh menyetujuinya sendiri — minta pemilik atau "
                                  "penyetuju lain.")
@@ -283,11 +288,14 @@ async def setujui(db, batch_id: str, user: dict) -> dict:
     if err:
         raise HTTPException(err[0], f"Insentif {bulan} tidak bisa disetujui: {err[1]}")
     now = _now()
-    klaim = await db[BATCH].update_one({"id": batch_id, "status": "draf"}, {"$set": {
+    syarat = {"id": batch_id, "status": "draf"}
+    if doc.get("versi_hitung"):
+        syarat["versi_hitung"] = doc["versi_hitung"]          # hitung ulang di antara baca & klaim → ditolak
+    klaim = await db[BATCH].update_one(syarat, {"$set": {
         "status": "disetujui", "disetujui_oleh": user.get("id"),
         "disetujui_oleh_nama": user.get("name") or user.get("email") or "", "disetujui_pada": now, "updated_at": now}})
     if not getattr(klaim, "matched_count", 1):
-        raise HTTPException(409, f"Insentif {bulan} sudah disetujui.")
+        raise HTTPException(409, f"Insentif {bulan} sudah disetujui atau baru saja dihitung ulang — muat ulang.")
     hasil = await J.posting_akrual(db, doc, user, bulan)
     if not hasil.get("ok"):
         await db[BATCH].update_one({"id": batch_id}, {"$set": {"status": "draf", "updated_at": _now()},
@@ -297,7 +305,8 @@ async def setujui(db, batch_id: str, user: dict) -> dict:
     from core.insentif_marketing import pencairan as Pc
     umum = await Pc.setelan_pencairan(db)
     snap = doc.get("skema_snap") or {}
-    baris = [{**r, "status_cair": "ditahan" if Pc.setelan_baris(umum, snap.get(r.get("skema_id")))["tahan_sampai_dilepas"]
+    baris = [r if r.get("status_cair") == "cair" else
+             {**r, "status_cair": "ditahan" if Pc.setelan_baris(umum, snap.get(r.get("skema_id")))["tahan_sampai_dilepas"]
               else "menunggu"} for r in doc.get("baris") or []]
     await db[BATCH].update_one({"id": batch_id}, {"$set": {"baris": baris, "je_id": hasil.get("je_id"),
                                                            "je_number": hasil.get("je_number")}})

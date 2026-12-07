@@ -206,6 +206,11 @@ async def set_incentive(creator_id: str, body: IncentiveCfgIn, request: Request)
     cfg = _norm_cfg(body.model_dump())
     if not cfg["period_start"]:
         cfg["period_start"] = today_wib().replace(day=1).isoformat()
+    lama = _norm_cfg(creator.get("incentive"))
+    if lama["mode"] != "none" and (cfg["period_start"] != lama["period_start"]
+                                   or cfg["period_months"] != lama["period_months"]):
+        from core.insentif_marketing.kunci import periksa_awal_baru
+        await periksa_awal_baru(db, creator, cfg["period_start"], ENTRIES)   # tinjauan akhir 7 Des
     await db[CREATORS].update_one({"id": creator_id},
                                   {"$set": {"incentive": cfg, "updated_at": _now()}})
     await log_activity(user.get("id", "system"), user.get("name") or user.get("email", "system"),
@@ -280,6 +285,8 @@ async def close_period(creator_id: str, request: Request):
     # dimulai hari ini, pcs hari ini terhitung dua kali — sekali di periode lama
     # yang dibayar, sekali lagi di periode baru.
     today = (today_wib() + timedelta(days=1)).isoformat()
+    from core.insentif_marketing.kunci import periksa_awal_baru
+    await periksa_awal_baru(db, creator, today, ENTRIES)
     history = creator.get("incentive_history") or []
     history.append({
         "closed_at": _now().isoformat(), "closed_by": user.get("name") or "system",

@@ -101,3 +101,29 @@ def test_hapus_entri_jendela_disetujui_ditolak(db):
         asyncio.run(ki.del_entry("k1", "e1", _Req()))
     assert e.value.status_code == 409
     assert asyncio.run(db[ki.ENTRIES].count_documents({"id": "e1"})) == 1
+
+
+# ── tinjauan akhir (7 Des): tombol "Tutup periode" / ubah tanggal mulai tidak boleh menghilangkan pcs yang belum dibayar ──
+def test_tutup_periode_ditolak_bila_pcs_belum_disetujui(db):
+    asyncio.run(db[ki.ENTRIES].insert_one({"id": "e1", "creator_id": "k1", "date": "2026-10-10", "pcs": 10}))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(ki.close_period("k1", _Req()))
+    assert e.value.status_code == 409 and "10 pcs" in e.value.detail
+
+
+def test_tutup_periode_boleh_bila_pcs_sudah_disetujui(db, monkeypatch):
+    asyncio.run(db[ki.ENTRIES].insert_one({"id": "e1", "creator_id": "k1", "date": "2026-10-10", "pcs": 10}))
+    _setujui_jendela(db)
+    monkeypatch.setattr(ki, "today_wib", lambda: date(2026, 12, 7))
+    r = asyncio.run(ki.close_period("k1", _Req()))
+    assert r["ok"] is True
+
+
+def test_ubah_tanggal_mulai_tumpang_tindih_ditolak(db):
+    _setujui_jendela(db)
+    body = ki.IncentiveCfgIn(mode="per_pcs", rate_per_pcs=1000, period_months=3, period_start="2026-10-01")
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(ki.set_incentive("k1", body, _Req()))
+    assert e.value.status_code == 409
+    ok = ki.IncentiveCfgIn(mode="per_pcs", rate_per_pcs=1000, period_months=3, period_start="2026-12-01")
+    assert asyncio.run(ki.set_incentive("k1", ok, _Req()))["ok"] is True

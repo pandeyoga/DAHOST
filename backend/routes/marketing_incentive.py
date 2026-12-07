@@ -150,14 +150,18 @@ async def hitung(periode: str, request: Request):
     return b
 
 
+class SetujuiIn(BaseModel):
+    versi_hitung: str | None = None     # versi hitungan yang dilihat penyetuju (tolak bila sudah dihitung ulang)
+
+
 @router.post("/batch/{periode}/setujui")
-async def setujui(periode: str, request: Request):
+async def setujui(periode: str, request: Request, body: SetujuiIn | None = None):
     user = await require_auth(request)
     db = get_db()
     b = await db[B.BATCH].find_one({"periode": periode}, {"_id": 0, "id": 1})
     if not b:
         raise HTTPException(404, f"Insentif {B.nama_bulan(periode)} belum dihitung.")
-    hasil = await B.setujui(db, b["id"], user)
+    hasil = await B.setujui(db, b["id"], user, harap_versi=(body.versi_hitung if body else None))
     await log_activity(user.get("id"), _nama(user), "approve", "marketing_incentive",
                        f"Setujui insentif {B.nama_bulan(periode)}: total {hasil.get('total')}, jurnal {hasil.get('je_number') or '-'}")
     return hasil
@@ -177,6 +181,8 @@ class CairIn(BaseModel):
     penerima_id: str
     tanggal: str | None = None
     cash_account_id: str | None = None
+    harap_bruto: int | None = None            # yang dilihat Keuangan di layar — tolak bila berubah
+    harap_baris_ids: list[str] | None = None
 
 
 class BatalCairIn(BaseModel):
@@ -223,7 +229,8 @@ async def daftar_pencairan(request: Request):
     batches = await db[B.BATCH].find({"status": "disetujui"}, {"_id": 0}).to_list(500)
     riwayat = await db[Pc.PAYOUT].find({}, {"_id": 0}).to_list(500)
     riwayat.sort(key=lambda p: str(p.get("created_at") or ""), reverse=True)
-    return {"penerima": Pc.ringkas_penerima(batches, umum, _hari_ini()), "riwayat": riwayat[:100], "setelan": umum,
+    penerima = await Pc.lengkapi_perkiraan(db, Pc.ringkas_penerima(batches, umum, _hari_ini()))
+    return {"penerima": penerima, "riwayat": riwayat[:100], "setelan": umum,
             "label_status": Pc.LABEL_STATUS}
 
 
@@ -231,7 +238,7 @@ async def daftar_pencairan(request: Request):
 async def cairkan(body: CairIn, request: Request):
     user = await require_auth(request)
     p = await Pc.cairkan(get_db(), body.penerima_id, tanggal=body.tanggal, cash_account_id=body.cash_account_id,
-                         user=user)
+                         user=user, harap_bruto=body.harap_bruto, harap_baris_ids=body.harap_baris_ids)
     await log_activity(user.get("id"), _nama(user), "pay", "marketing_incentive",
                        f"Cairkan insentif {p['nomor']} {p['penerima_nama']}: bruto {p['bruto']}, PPh 21 {p['pph21']}")
     return p

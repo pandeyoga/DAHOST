@@ -588,6 +588,21 @@ async def angka_pajak_tahun(db, emp_id: str, year: str, run_id: str | None) -> l
     return figs
 
 
+def insentif_bulan_pajak(figs: list, tax_month: str) -> int:
+    """Insentif Marketing yang cair (dan masuk dasar PPh 21) pada bulan pajak ini."""
+    return int(round(sum(float(f.get("taxable") or 0) for f in figs or []
+                         if f.get("sumber") == "insentif_marketing" and f.get("tax_month") == tax_month)))
+
+
+def label_pph21_insentif(label: str, figs: list, tax_month: str) -> str:
+    """Baris PPh 21 slip menyebut insentif yang dibayar terpisah (spek §5: menambah dasar PPh, bukan gaji bersih)."""
+    n = insentif_bulan_pajak(figs, tax_month)
+    if not n:
+        return label
+    rp = f"{n:,}".replace(",", ".")
+    return f"{label} · termasuk insentif Marketing dibayar terpisah Rp{rp}"
+
+
 def _slip_tax_figures(s: dict) -> dict:
     """Angka pajak satu slip lama/baru (slip sebelum Tahap 2 tidak punya `tax`)."""
     tax = s.get("tax") or {}
@@ -690,6 +705,7 @@ async def recompute_slip_pph21(db, slip: dict, emp: dict | None, *, run_id: str 
     _, end = rules.employment_window(emp)
     res = pph21_line(pph_cfg=pph_cfg, figs=figs, tax_month=tax.get("tax_month") or period_to[:7], taxable=taxable,
                      jht_jp_this=jht_jp, emp=emp, scheme=slip.get("pay_scheme") or "monthly", pt=pt, end=end)
+    res["label"] = label_pph21_insentif(res["label"], figs, tax.get("tax_month") or period_to[:7])
     pos = next((i for i, d in enumerate(lines) if (d.get("type") or "") == "pph21"), None)
     lines = [d for d in lines if (d.get("type") or "") != "pph21"]
     if res["amount"] > 0:
@@ -1354,6 +1370,7 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
             res = pph21_line(pph_cfg=pph_cfg, figs=figs, tax_month=tax_info["tax_month"], taxable=taxable,
                              jht_jp_this=cur["jht_emp"] + cur["jp_emp"], emp=emp, scheme=scheme, pt=pt,
                              end=ctx["end"])
+            res["label"] = label_pph21_insentif(res["label"], figs, tax_info["tax_month"])
             warnings.extend(res["warnings"])
             pph = res["amount"]
             if pph > 0:

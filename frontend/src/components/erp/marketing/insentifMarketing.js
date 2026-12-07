@@ -101,3 +101,16 @@ export const bolehCair = (p) => p?.status === 'siap';
 
 /** Jumlah baris berstatus ditahan di satu batch. */
 export const jumlahDitahan = (batch) => (batch?.baris || []).filter((b) => b.status_cair === 'ditahan').length;
+
+/** Setelan pencairan khusus satu skema (nilai kosong = ikut setelan umum) → kalimat ringkas, '' bila ikut umum. */
+export function teksPencairanSkema(p) {
+  const x = p || {};
+  const out = [];
+  if (x.tanggal_cair != null && x.tanggal_cair !== '') out.push(`Cair tanggal ${x.tanggal_cair}`);
+  if (x.frekuensi === 'tiap_n_bulan' && x.n_bulan) out.push(`Tiap ${x.n_bulan} bulan`);
+  else if (x.frekuensi === 'bulanan') out.push('Tiap bulan');
+  if (x.minimum != null && x.minimum !== '') out.push(`minimum ${rupiah(x.minimum)}`);
+  if (x.tahan_sampai_dilepas === true) out.push('ditahan sampai dilepas');
+  else if (x.tahan_sampai_dilepas === false) out.push('tidak ditahan');
+  return out.join(' · ');
+}

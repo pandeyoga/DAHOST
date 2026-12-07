@@ -168,3 +168,35 @@ def test_setelan_tahan_per_skema(env):
     doc["skema_snap"] = {"s1": {"pencairan": {"tahan_sampai_dilepas": True}}}
     run(B.setujui(db, "b1", OWNER))
     assert [r["status_cair"] for r in db[B.BATCH].docs[0]["baris"]] == ["ditahan", "menunggu"]
+
+
+# ── tinjauan akhir (7 Des) ──
+def test_batal_setuju_ditolak_bila_jurnal_gagal_dibatalkan(env, monkeypatch):
+    db = env["db"]
+    run(B.setujui(db, "b1", OWNER))
+
+    async def gagal(*a, **k):
+        return {"ok": False, "error": "periode terkunci"}
+    monkeypatch.setattr(rp, "_void_je_by_source", gagal)
+    with pytest.raises(HTTPException) as e:
+        run(bs.batalkan(db, "marketing-insentif", "b1", OWNER, "Salah hitung, ulang bulan ini"))
+    assert e.value.status_code == 409
+    doc = db[B.BATCH].docs[0]
+    assert doc["status"] == "disetujui" and doc["je_id"] == "je1"
+    assert {r["status_cair"] for r in doc["baris"]} == {"menunggu"}
+
+
+def test_setujui_ditolak_bila_dihitung_ulang_sesudah_dilihat(env):
+    db = env["db"]
+    db[B.BATCH].docs[0]["versi_hitung"] = "v2"
+    with pytest.raises(HTTPException) as e:
+        run(B.setujui(db, "b1", OWNER, harap_versi="v1"))
+    assert e.value.status_code == 409 and env["jes"] == []
+    assert run(B.setujui(db, "b1", OWNER, harap_versi="v2"))["status"] == "disetujui"
+
+
+def test_setujui_tidak_mereset_baris_yang_sudah_cair(env):
+    db = env["db"]
+    db[B.BATCH].docs[0]["baris"][0]["status_cair"] = "cair"
+    run(B.setujui(db, "b1", OWNER))
+    assert [r["status_cair"] for r in db[B.BATCH].docs[0]["baris"]] == ["cair", "menunggu"]

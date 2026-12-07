@@ -62,18 +62,22 @@ function FormCair({ penerima, onClose, onDone }) {
     setMenyimpan(true);
     try {
       const r = await apiFetch('/marketing/incentive/pencairan', {
-        method: 'POST', body: { penerima_id: penerima.penerima_id, tanggal, cash_account_id: rekening },
+        method: 'POST', body: {
+          penerima_id: penerima.penerima_id, tanggal, cash_account_id: rekening,
+          harap_bruto: penerima.bruto, harap_baris_ids: (penerima.baris || []).map((b) => b.id),
+        },
       });
       toast.success(`${r.nomor}: ${penerima.nama} dibayar ${rupiah(r.neto)}${r.pph21 ? ` (PPh 21 ${rupiah(r.pph21)})` : ''}.`);
       onDone();
-    } catch (e) { toast.error(e.message); }
+    } catch (e) { toast.error(e.message); if (e.status === 409) onDone(); }
     finally { setMenyimpan(false); }
   };
 
   return (
     <FormPopup open onClose={onClose} judul={`Cairkan insentif ${penerima.nama}`}
-      keterangan={`${rupiah(penerima.bruto)} dari ${penerima.baris.length} baris. ${potong
-        ? 'PPh 21 dipotong saat cair (perkiraan; gaji bulan pajaknya menghitung akhir).' : 'Dibayar penuh.'}`}
+      keterangan={`Bruto ${rupiah(penerima.bruto)} dari ${penerima.baris.length} baris · PPh 21 ${rupiah(penerima.pph21_perkiraan)}`
+        + ` · ditransfer ${rupiah(penerima.neto_perkiraan ?? penerima.bruto)}. ${potong
+          ? 'PPh 21 dipotong saat cair (perkiraan; gaji bulan pajaknya menghitung akhir).' : 'Tanpa potongan saat cair.'}`}
       onSimpan={simpan} menyimpan={menyimpan} labelSimpan="Cairkan" testId="form-cair-insentif">
       <TanggalTransaksiIsian value={tanggal} onChange={setTanggal} testId="cair-tanggal" />
       <Isian label="Rekening pembayar" wajib>
@@ -169,6 +173,10 @@ export default function InsentifPencairan() {
             return <StatusBadge tone={st.tone} label={st.label} />;
           } },
           { kunci: 'bruto', label: 'Nominal', rata: 'kanan', isi: (p) => <span className="tabular-nums">{rupiah(p.bruto)}</span> },
+          { kunci: 'pph', label: 'PPh 21', rata: 'kanan', isi: (p) => <span className="tabular-nums">{p.pph21_perkiraan ? rupiah(p.pph21_perkiraan) : '—'}</span> },
+          { kunci: 'neto', label: 'Ditransfer', rata: 'kanan', isi: (p) => (
+            <span className="tabular-nums">{p.status === 'belum_jatuh_tempo' ? `${p.jatuh_tempo ? formatDateID(p.jatuh_tempo) : '—'}` : rupiah(p.neto_perkiraan ?? p.bruto)}</span>
+          ) },
           ...(bolehBayar ? [{ kunci: 'aksi', label: '', hp: 'aksi', rata: 'kanan', isi: (p) => (bolehCair(p) ? (
             <Button size="sm" onClick={(e) => { e.stopPropagation(); setCair(p); }} data-testid="cairkan-insentif">
               <Wallet /> Cairkan

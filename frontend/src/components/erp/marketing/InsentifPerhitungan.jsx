@@ -99,10 +99,12 @@ export default function InsentifPerhitungan() {
     if (!ok) return;
     setProses(true);
     try {
-      const b = await apiFetch(`/marketing/incentive/batch/${periode}/setujui`, { method: 'POST' });
+      const b = await apiFetch(`/marketing/incentive/batch/${periode}/setujui`, {
+        method: 'POST', body: { versi_hitung: batch?.versi_hitung || null },
+      });
       setBatch(b);
       toast.success(`Insentif ${namaBulanPanjang(periode)} disetujui${b.je_number ? ` · jurnal ${b.je_number}` : ''}.`);
-    } catch (e) { toast.error(e.message); }
+    } catch (e) { toast.error(e.message); muat(); }
     finally { setProses(false); }
   };
 

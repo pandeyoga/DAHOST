@@ -801,7 +801,7 @@ export const PORTAL_NAV = {
         items: [
           { id: 'marketing-targets',     label: 'Target & Anggaran', icon: Target },
           // 7 Des 2026: insentif & bonus penjualan Marketing (staf + kreator), centang modul sendiri.
-          { id: 'marketing-incentive',   label: 'Insentif & Bonus',  icon: Award },
+          { id: 'marketing-incentive',   label: 'Insentif Marketing', icon: Award },
         ],
       },
       {
