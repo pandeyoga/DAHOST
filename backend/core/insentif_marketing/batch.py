@@ -294,7 +294,11 @@ async def setujui(db, batch_id: str, user: dict) -> dict:
                                                       "$unset": {"disetujui_oleh": "", "disetujui_oleh_nama": "",
                                                                  "disetujui_pada": ""}})
         raise HTTPException(409, f"Jurnal insentif {bulan} gagal dibuat: {posting_error_message(hasil)}")
-    baris = [{**r, "status_cair": "menunggu"} for r in doc.get("baris") or []]
+    from core.insentif_marketing import pencairan as Pc
+    umum = await Pc.setelan_pencairan(db)
+    snap = doc.get("skema_snap") or {}
+    baris = [{**r, "status_cair": "ditahan" if Pc.setelan_baris(umum, snap.get(r.get("skema_id")))["tahan_sampai_dilepas"]
+              else "menunggu"} for r in doc.get("baris") or []]
     await db[BATCH].update_one({"id": batch_id}, {"$set": {"baris": baris, "je_id": hasil.get("je_id"),
                                                            "je_number": hasil.get("je_number")}})
     return await db[BATCH].find_one({"id": batch_id}, {"_id": 0})

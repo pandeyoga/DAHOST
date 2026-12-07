@@ -151,3 +151,20 @@ def test_batal_ditolak_bila_koreksinya_sudah_disetujui(env):
     with pytest.raises(HTTPException) as e:
         run(bs.batalkan(db, "marketing-insentif", "b1", OWNER, "Salah hitung, ulang bulan ini"))
     assert e.value.status_code == 409
+
+
+# ── 7 Des 2026 (pencairan): setelan "tahan sampai dilepas" — umum atau per skema ──
+def test_setelan_tahan_umum_baris_ditahan(env):
+    db = env["db"]
+    db.marketing_settings.docs = [{"id": "pencairan", "nilai": {"tahan_sampai_dilepas": True}}]
+    run(B.setujui(db, "b1", OWNER))
+    assert {r["status_cair"] for r in db[B.BATCH].docs[0]["baris"]} == {"ditahan"}
+
+
+def test_setelan_tahan_per_skema(env):
+    db = env["db"]
+    doc = db[B.BATCH].docs[0]
+    doc["baris"][0]["skema_id"] = "s1"
+    doc["skema_snap"] = {"s1": {"pencairan": {"tahan_sampai_dilepas": True}}}
+    run(B.setujui(db, "b1", OWNER))
+    assert [r["status_cair"] for r in db[B.BATCH].docs[0]["baris"]] == ["ditahan", "menunggu"]
