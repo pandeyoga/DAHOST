@@ -252,3 +252,50 @@ async def hitung_draf(db, periode: str, user: dict, hari_ini: Optional[date] = N
         doc.update(id=_uid(), created_at=_now())
         await db[BATCH].insert_one(dict(doc))
     return doc
+
+
+# ── setujui ──────────────────────────────────────────────────────────────────────────────────────────────────────
+async def setujui(db, batch_id: str, user: dict) -> dict:
+    """Setujui draf: kunci batch + jurnal akrual bertanggal akhir bulan Marketing (pemisahan tugas: penghitung ≠
+    penyetuju kecuali peran super). Ditolak bila bulan buku itu sudah ditutup/dikunci."""
+    from core.approval_route import is_super_approver
+    from core.entities import DA
+    from core.insentif_marketing import jurnal as J
+    from core.tanggal_transaksi import galat_tanggal_transaksi
+    from routes.rahaza_posting import find_period, posting_error_message
+
+    doc = await db[BATCH].find_one({"id": batch_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Batch insentif tidak ditemukan.")
+    bulan = nama_bulan(doc["periode"])
+    if doc.get("status") != "draf":
+        raise HTTPException(409, f"Insentif {bulan} sudah disetujui.")
+    if doc.get("dihitung_oleh") and doc.get("dihitung_oleh") == user.get("id") and not is_super_approver(user):
+        raise HTTPException(403, "Yang menghitung insentif tidak boleh menyetujuinya sendiri — minta pemilik atau "
+                                 "penyetuju lain.")
+    akhir = date.fromisoformat(doc["sampai"])
+    per = await find_period(db, akhir.strftime("%Y-%m"), DA, {"_id": 0, "status": 1})
+    if (per or {}).get("status") in ("closed", "locked"):
+        kata = "dikunci" if per["status"] == "locked" else "ditutup"
+        raise HTTPException(409, f"Buku bulan {_NAMA_BULAN[akhir.month - 1]} {akhir.year} sudah {kata} — insentif "
+                                 f"{bulan} dijurnal bertanggal {akhir.isoformat()}, jadi minta Keuangan membuka kembali "
+                                 "bulan itu dulu.")
+    err = await galat_tanggal_transaksi(db, akhir, entity=DA, sumber=J.SUMBER_AKRUAL)
+    if err:
+        raise HTTPException(err[0], f"Insentif {bulan} tidak bisa disetujui: {err[1]}")
+    now = _now()
+    klaim = await db[BATCH].update_one({"id": batch_id, "status": "draf"}, {"$set": {
+        "status": "disetujui", "disetujui_oleh": user.get("id"),
+        "disetujui_oleh_nama": user.get("name") or user.get("email") or "", "disetujui_pada": now, "updated_at": now}})
+    if not getattr(klaim, "matched_count", 1):
+        raise HTTPException(409, f"Insentif {bulan} sudah disetujui.")
+    hasil = await J.posting_akrual(db, doc, user, bulan)
+    if not hasil.get("ok"):
+        await db[BATCH].update_one({"id": batch_id}, {"$set": {"status": "draf", "updated_at": _now()},
+                                                      "$unset": {"disetujui_oleh": "", "disetujui_oleh_nama": "",
+                                                                 "disetujui_pada": ""}})
+        raise HTTPException(409, f"Jurnal insentif {bulan} gagal dibuat: {posting_error_message(hasil)}")
+    baris = [{**r, "status_cair": "menunggu"} for r in doc.get("baris") or []]
+    await db[BATCH].update_one({"id": batch_id}, {"$set": {"baris": baris, "je_id": hasil.get("je_id"),
+                                                           "je_number": hasil.get("je_number")}})
+    return await db[BATCH].find_one({"id": batch_id}, {"_id": 0})

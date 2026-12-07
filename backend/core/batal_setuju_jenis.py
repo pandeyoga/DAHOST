@@ -45,3 +45,4 @@ daftar(Jenis(
 from core import batal_setuju_sdm  # noqa: E402,F401
 from core import batal_setuju_operasi  # noqa: E402,F401
 from core import batal_setuju_keuangan  # noqa: E402,F401
+from core.insentif_marketing import batal as _batal_insentif  # noqa: E402,F401  (7 Des 2026)
