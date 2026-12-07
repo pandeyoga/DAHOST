@@ -198,9 +198,27 @@ async def generic_exception_handler(request: Request, exc: Exception):
     )
 
 # ─── STARTUP ─────────────────────────────────────────────────────────────────
+# 7 Des 2026 (pengguna: "cutoff bisa di adjust tanggalnya di pengaturan") — aturan bulan Marketing berversi di-cache per
+# proses (core.bulan_marketing); dimuat saat start dan disegarkan paling lama tiap 5 menit, supaya perubahan setelan di
+# proses lain ikut terbaca. Gagal membaca setelan tidak pernah menggagalkan permintaan.
+@app.middleware("http")
+async def _bulan_marketing_segar(request: Request, call_next):
+    try:
+        from core import bulan_marketing as _bulan_mkt
+        await _bulan_mkt.segarkan(get_db())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[bulan_marketing] setelan tidak bisa dimuat: {e}")
+    return await call_next(request)
+
+
 @app.on_event("startup")
 async def startup():
     await seed_initial_data()
+    try:   # 7 Des 2026: aturan bulan Marketing berversi (setelan Marketing)
+        from core import bulan_marketing as _bulan_mkt
+        await _bulan_mkt.muat(get_db())
+    except Exception as e:
+        logger.warning(f"[bulan_marketing] setelan tidak bisa dimuat saat start: {e}")
     # FASE 4 (T-24): indeks dipasang oleh migrations/ensure_indexes.py; di produksi jalankan
     # sekali per deploy (deploy/update.sh) dan set ENSURE_INDEXES=0 agar boot cepat.
     if os.environ.get("ENSURE_INDEXES", "1") != "0":
@@ -566,6 +584,7 @@ from routes.rahaza_material_requirements import router as rahaza_material_requir
 from routes.product_costing import router as product_costing_router  # 2026-08-23: HPP per potong & per model
 from routes.production_sewing_cost import router as production_sewing_cost_router  # sesi #34: biaya jahit SPK + HPP batch FIFO
 from routes.marketing_kol_incentive import router as marketing_kol_incentive_router  # sesi #34: insentif & tipe kreator
+from routes.marketing_settings import router as marketing_settings_router  # 7 Des 2026: setelan bulan Marketing
 from routes.rnd_product_viewer import router as rnd_product_viewer_router  # sesi #34: viewer produk final RnD + status SSOT
 from routes.marketing_creator_weekly_report import router as marketing_creator_weekly_report_router  # sesi #35: rapor kreator mingguan
 # FASE 4 (E10 DELETE): rahaza_work_orders & rahaza_execution → routes/_archive/rahaza_multistage/
@@ -755,6 +774,7 @@ app.include_router(rahaza_material_requirements_router, dependencies=_DENY_EXTER
 app.include_router(product_costing_router, dependencies=_DENY_MKT)  # 2026-08-23: HPP per potong & per model (/api/costing)
 app.include_router(production_sewing_cost_router, dependencies=_DENY_EXTERNAL_AND_MKT)  # sesi #34: biaya jahit SPK per SKU/pcs + HPP batch FIFO
 app.include_router(marketing_kol_incentive_router, dependencies=_DENY_EXTERNAL)  # sesi #34: insentif kreator per pcs + periode 3 bulan
+app.include_router(marketing_settings_router, dependencies=_DENY_EXTERNAL)  # 7 Des 2026: bulan Marketing mulai tanggal berapa (berversi)
 app.include_router(rnd_product_viewer_router, dependencies=_DENY_EXTERNAL_AND_MKT)  # sesi #34: katalog produk final RnD + status sync marketing/produksi
 app.include_router(marketing_creator_weekly_report_router, dependencies=_DENY_EXTERNAL)  # sesi #35: rapor kreator mingguan (7 hari bergulir)
 # FASE 4: rahaza_work_orders_router & rahaza_execution_router diarsip (E10 DELETE)
