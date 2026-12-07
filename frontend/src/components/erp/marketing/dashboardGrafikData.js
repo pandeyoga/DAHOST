@@ -53,7 +53,7 @@ export const labelMinggu = (senin) => {
 
 /**
  * Jenis periode yang dipilih di layar.
- *   • 'bulan'   = tepat satu bulan Marketing (26–25), atau awal bulan Marketing s/d hari ini;
+ *   • 'bulan'   = tepat satu bulan Marketing (tanggal mulai dari setelan), atau awal bulan Marketing s/d hari ini;
  *   • 'minggu'  = tepat Senin–Minggu, atau Senin s/d hari ini;
  *   • 'rentang' = lainnya (hari ini, 7/30/90 hari, pilih tanggal).
  * `bulan` selalu = bulan Marketing tempat tanggal akhir berada — dipakai angka RESMI bulanan (target, anggaran
@@ -103,7 +103,7 @@ export function rapikanHarian(rows, kunci) {
 export const CATATAN_KELOMPOK = {
   hari: '',
   minggu: 'Dijumlah per minggu (Senin–Minggu) karena rentang lebih dari 31 hari.',
-  bulan: 'Dijumlah per bulan Marketing (26–25) karena rentangnya panjang.',
+  bulan: 'Dijumlah per bulan Marketing karena rentangnya panjang.',
 };
 
 /** Spesifikasi `GrafikAsisten` dari baris + daftar seri [{kunci, nama}]. */

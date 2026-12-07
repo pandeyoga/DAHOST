@@ -7,7 +7,7 @@
  * 14 Nov 2026 (owner: "grafik hanya sales saja padahal bisa ada ads, anggaran realisasi dll."):
  *   • grafik baru: iklan (biaya, omzet iklan, ROAS), anggaran vs realisasi per kategori, pencapaian target per toko,
  *     live selling, KOL/kreator — masing-masing dari endpoint layar sumbernya (lihat `marketing/DashboardGrafik.jsx`);
- *   • periode = bulan Marketing 26–25 / minggu Senin (PeriodSelector), saringan TOKO di baris penyaring berlaku untuk
+ *   • periode = bulan Marketing (setelan) / minggu Senin (PeriodSelector), saringan TOKO di baris penyaring berlaku untuk
  *     seluruh layar (dulu hanya untuk grafik tren);
  *   • tren omzet, kolom omzet/omzet live tabel toko, dan kartu periode kini dari SATU jawaban `/dashboard/overview`
  *     (dulu layar memanggil `/accounts/{id}/sales` per toko lalu menjumlah sendiri, dan "omzet live" diambil dari
@@ -47,7 +47,7 @@ export default function MarketingDashboard({ token, onNavigate }) {
   const [overview, setOverview] = useState(null);
   const [overviewGalat, setOverviewGalat] = useState(null);
   const [accounts, setAccounts] = useState([]);
-  // Bawaan = BULAN MARKETING berjalan (26–25, owner 11 Nov 2026) s/d hari ini — target, anggaran, dan siklus
+  // Bawaan = BULAN MARKETING berjalan (aturan dari setelan) s/d hari ini — target, anggaran, dan siklus
   // marketing semuanya per bulan Marketing; dengan bawaan tanggal 1 kalender, kartu periode tidak pernah bisa
   // disandingkan dengan angka siklus bulan yang sama.
   const [period, setPeriod] = useState(() => rentangPreset('bulan'));

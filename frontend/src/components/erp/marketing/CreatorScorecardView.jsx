@@ -61,7 +61,7 @@ const tgl = (v) => (v ? formatDateID(String(v).slice(0, 10)) : '—');
 const STATUS_KONTEN = { draft: 'Draf', scheduled: 'Terjadwal', posted: 'Tayang', cancelled: 'Batal' };
 
 export default function CreatorScorecardView({ token, onNavigate }) {
-  // bulan Marketing 26–25 (owner 11 Nov 2026): mulai tanggal 26 bulan berjalan sudah bulan depan
+  // bulan Marketing (aturan dari setelan, `lib/waktu.js`): bulan berjalan bisa berbeda dari bulan kalender
   const bulanPilihan = monthOptions(24, bulanMarketingWIB() !== thisMonthWIB() ? 1 : 0);
   const [bulan, setBulan] = useState(() => bulanMarketingWIB());
   const year = Number(String(bulan).slice(0, 4));

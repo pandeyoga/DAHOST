@@ -9,7 +9,7 @@ import { rentangPreset } from '../../PeriodSelector';
 import {
   adaNilai, barisAnggaran, barisKreator, klasifikasiPeriode, labelSaluranIklan, pesanGagal, rapikanHarian, spec,
 } from '../dashboardGrafikData';
-import { seninDari, todayWIB } from '@/lib/waktu';
+import { aturVersiBulanMarketing, seninDari, todayWIB } from '@/lib/waktu';
 
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }));
 jest.mock('axios', () => ({ __esModule: true, default: { interceptors: { request: { use: jest.fn(), eject: jest.fn() } } } }));
@@ -23,6 +23,9 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 // ── fungsi murni ──────────────────────────────────────────────────────────────────────────────
 describe('periode bulan Marketing 26–25 & minggu Senin', () => {
+  // Angka di bawah memakai aturan lama 26–25 (sampai 7 Des 2026); bawaan sekarang bulan kalender.
+  beforeEach(() => aturVersiBulanMarketing([{ berlaku_mulai: '2000-01', hari_mulai: 26 }]));
+  afterEach(() => aturVersiBulanMarketing([{ berlaku_mulai: '2000-01', hari_mulai: 1 }]));
   const kamis = new Date('2026-11-12T03:00:00Z');        // Kamis 12 Nov 2026 WIB
   const tgl26 = new Date('2026-11-26T03:00:00Z');        // 26 Nov = bulan Desember
 

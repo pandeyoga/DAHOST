@@ -1,4 +1,5 @@
 """Periode anggaran mingguan dimulai hari Senin (owner 11 Nov 2026)."""
+import pytest
 from datetime import datetime, timedelta
 
 from routes.marketing_budget import awal_periode_berjalan, period_bounds
@@ -23,6 +24,7 @@ def test_panjang_bukan_kelipatan_tujuh_mulai_hari_ini():
     assert awal_periode_berjalan("2026-11-11", "weekly", 10) == "2026-11-11"
 
 
+@pytest.mark.usefixtures("bulan_26_25")   # angka uji ini memakai bulan Marketing 26–25 (aturan sampai 7 Des 2026)
 def test_bulanan():
     assert awal_periode_berjalan("2026-11-11", "monthly", 7) == "2026-11"
     assert awal_periode_berjalan("2026-11-27", "monthly", 7) == "2026-12"   # bulan Marketing 26–25

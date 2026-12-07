@@ -446,8 +446,9 @@ MODULES: list[dict] = [
        ["/api/marketing/orders"], _ALL, _TOKO),
     _m("toko", "mkt_catalog", "Manajemen Katalog", ["marketing-catalog"],
        ["/api/marketing/catalog-tools", "/api/marketing/catalogs", "/api/marketing/catalog-items"], _ALL, _TOKO),
+    # 7 Des 2026: + setelan bulan Marketing (tanggal mulai berversi) — diatur dari layar Target & Anggaran.
     _m("toko", "mkt_targets", "Target & Anggaran", ["marketing-targets"],
-       ["/api/marketing/targets", "/api/marketing/budget"], _ALL, _TOKO),
+       ["/api/marketing/targets", "/api/marketing/budget", "/api/marketing/settings/bulan"], _ALL, _TOKO),
     _m("toko", "mkt_content", "Kalender Konten, Diskon, Iklan & Peluncuran",
        ["marketing-content-calendar", "marketing-discounts", "marketing-product-launches"],
        ["/api/marketing/content-calendar", "/api/marketing/discounts", "/api/marketing/product-launches",
@@ -545,6 +546,8 @@ ENDPOINT_RULES: list[tuple[str, str, str, str]] = [
     ("POST", r"/api/rahaza/payroll-attendance-rules/groups", "hr_payroll_rules", "edit"),
     # Pemeriksaan QC penerimaan = keputusan (lulus/tolak barang), bukan sekadar "Tambah".
     ("POST", r"/api/rahaza/grn-qc/inspect/[^/]+", "wh_receiving", "approve"),
+    # 7 Des 2026: setelan bulan Marketing = Target & Anggaran · Ubah (bacanya swalayan, lihat SELF_SERVICE).
+    ("PUT", r"/api/marketing/settings/bulan", "mkt_targets", "edit"),
     # Uang keluar → Keuangan › Pembayaran & Pencairan Uang (K25).
     ("PATCH", r"/api/dewi/kasbon/requests/[^/]+/disburse", "fin_pencairan", "approve"),
     ("POST", r"/api/hr/expenses/claims/[^/]+/disburse", "fin_pencairan", "approve"),
@@ -674,6 +677,8 @@ _READ_TOKENS = {"preview", "simulate", "search", "calculate", "lookup", "suggest
 # Portal Saya terbuka untuk semua karyawan, sedangkan path-nya milik modul SDM/Keuangan. Kepemilikan dijaga
 # handler masing-masing (`resolve_employee_for` / cek pemilik; atas nama orang lain hanya HR).
 SELF_SERVICE = (
+    # 7 Des 2026: aturan bulan Marketing (tanggal mulai) dibaca semua layar yang menampilkan bulan Marketing — baca saja.
+    ("GET", r"/api/marketing/settings/bulan"),
     ("POST", r"/api/rahaza/attendance/selfie/clock-(in|out)"),
     ("POST", r"/api/rahaza/attendance/sessions/(start|end)"),
     ("POST", r"/api/rahaza/attendance/permits/[^/]+/cancel"),
@@ -797,7 +802,8 @@ MODUL_SETARA: tuple[tuple[str, str], ...] = (
     # Dashboard Marketing) dipakai dua portal: Marketing (`mkt_targets`) dan Manajemen (`mgmt_marketing_cycle`).
     # Centang modul mana pun berlaku untuk layanan keduanya.
     (r"/api/marketing/cycle(/.*)?", "mkt_targets"),
-    (r"/api/marketing/(targets|budget)(/.*)?", "mgmt_marketing_cycle"),
+    # 7 Des 2026: + setelan bulan Marketing (tombol "Atur bulan Marketing" di layar yang sama).
+    (r"/api/marketing/(targets|budget|settings/bulan)(/.*)?", "mgmt_marketing_cycle"),
     # 30 Nov 2026: "Kembalikan dengan alasan" dipakai Accounting (Diajukan → Draf) dan pemilik (Dicek → Diajukan).
     (r"/api/rahaza/payroll-runs/[^/]+/return", "hr_payroll_final"),
 )

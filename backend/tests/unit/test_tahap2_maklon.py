@@ -19,7 +19,7 @@ import asyncio
 import importlib.util
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -239,7 +239,9 @@ def test_konfirmasi_membuat_piutang_terjadwal_tanpa_jurnal(env):
     assert db.production_pos.docs[0].get("confirmed_by") == "Admin Uji"
 
 
-def test_pendapatan_dibukukan_per_kiriman(env):
+def test_pendapatan_dibukukan_per_kiriman(env, monkeypatch):
+    # Tanggal hari ini dibekukan: jatuh tempo uji 5 Des 2026; tanpa ini status menjadi "overdue" sejak 6 Des 2026.
+    monkeypatch.setattr("utils.waktu.today_wib", lambda: date(2026, 12, 1))
     db, jes = env["db"], env["jes"]
     _confirm(db)
     _dispatch(db, "sj1", 1, "pi-s", 30)
@@ -266,7 +268,9 @@ def test_ppn_bila_pkp(env):
     assert lines[("1-1305-KOH-01", "D")] == 222000 and _ar(db)["kena_ppn"] is True
 
 
-def test_uang_muka_sebelum_kirim_dipakai_otomatis(env):
+def test_uang_muka_sebelum_kirim_dipakai_otomatis(env, monkeypatch):
+    # Tanggal hari ini dibekukan: jatuh tempo uji 5 Des 2026; tanpa ini status menjadi "overdue" sejak 6 Des 2026.
+    monkeypatch.setattr("utils.waktu.today_wib", lambda: date(2026, 12, 1))
     db, jes = env["db"], env["jes"]
     _confirm(db)
     ar = _ar(db)

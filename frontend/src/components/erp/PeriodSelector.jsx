@@ -5,7 +5,7 @@
  * pilihan (bentuk sama dengan PeriodPicker standar) + dua DatePicker untuk "Pilih tanggal".
  *
  * 14 Nov 2026 (owner: grafik iklan/anggaran/target di Dashboard Marketing) — periode mengikuti cara kerja Marketing:
- *   • "Bulan ini" / "Bulan lalu" = BULAN MARKETING tanggal 26–25 (`lib/waktu.rentangBulanMarketing`; dulu tanggal 1
+ *   • "Bulan ini" / "Bulan lalu" = BULAN MARKETING (`lib/waktu.rentangBulanMarketing`, tanggal mulai dari setelan; dulu tanggal 1
  *     kalender, sehingga kartu periode tidak pernah sama dengan angka siklus/target bulan itu);
  *   • "Minggu ini" / "Minggu lalu" = minggu SENIN–Minggu (sama dengan anggaran mingguan).
  * Nilai yang dikirim tetap { date_from, date_to }.

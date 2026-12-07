@@ -1,4 +1,7 @@
 """Bulan Marketing = tanggal 26 bulan lalu s/d 25 (owner 11 Nov 2026: "target bulanan cutoffnya dari tanggal 26 - 25")."""
+import pytest
+
+pytestmark = pytest.mark.usefixtures("bulan_26_25")
 from datetime import date, datetime, timezone
 
 from core import bulan_marketing as B

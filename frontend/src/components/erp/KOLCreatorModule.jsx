@@ -419,7 +419,7 @@ export default function KOLCreatorModule({ token }) {
   // SESI #34 — insentif per kreator (konfigurasi + tracker pcs) & pembuatan akun portal.
   const [incentiveCreator, setIncentiveCreator] = useState(null);
   const [showSessionForm, setShowSessionForm] = useState(false);
-  const [leaderMonth, setLeaderMonth] = useState(() => bulanMarketingWIB());   // bulan Marketing 26–25
+  const [leaderMonth, setLeaderMonth] = useState(() => bulanMarketingWIB());   // bulan Marketing (aturan dari setelan)
   const [creatorTargets, setCreatorTargets] = useState({});
   const [creatorPage, setCreatorPage] = useState(1);
   const [creatorPagination, setCreatorPagination] = useState(null);

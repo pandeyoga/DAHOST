@@ -240,6 +240,7 @@ def _sembilan_toko_sebulan():
     return db, total
 
 
+@pytest.mark.usefixtures("bulan_26_25")   # angka uji ini memakai bulan Marketing 26–25 (aturan sampai 7 Des 2026)
 def test_dashboard_laporan_performa_target_dan_analitik_sepakat_tanpa_batas_500(monkeypatch):
     from routes import marketing_analitik as ma
     from routes import marketing_dashboard as dash
@@ -845,6 +846,7 @@ def test_analitik_penjualan_kanal_pembanding_dan_tanpa_data_pembeli():
     assert NAMA_PEMBELI not in teks and "b1" not in teks
 
 
+@pytest.mark.usefixtures("bulan_26_25")   # angka uji ini memakai bulan Marketing 26–25 (aturan sampai 7 Des 2026)
 def test_analitik_target_proyeksi_bulan_berjalan():
     db = _db_analitik()
     db.marketing_account_targets.docs.append({"account_id": "A1", "year": 2026, "month": 10,

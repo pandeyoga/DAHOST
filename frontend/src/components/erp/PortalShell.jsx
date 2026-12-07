@@ -52,6 +52,7 @@ import {
 import TopBar from './portal-shell/TopBar';
 import Sidebar from './portal-shell/Sidebar';
 import { CvProvider, CvKeyed } from '@/lib/entitas';
+import { muatBulanMarketing } from '@/lib/bulanMarketing';
 
 // Re-export for backward compatibility (some legacy code imports findModuleLabel from PortalShell)
 export function findModuleLabel(portal, moduleId) {
@@ -85,6 +86,8 @@ export default function PortalShell({
     return () => window.removeEventListener('erp-access-updated', onUpd);
   }, []);
   useEffect(() => { refreshEffectiveAccess(token); }, [token, portal]);
+  // 7 Des 2026: aturan bulan Marketing (tanggal mulai berversi) dari setelan — dipakai semua layar bulan Marketing.
+  useEffect(() => { muatBulanMarketing(); }, [token]);
 
   const role = (user?.role || '').toLowerCase();
   // Menu, grup & tab bagian disaring sesuai hak akses (tab yang isinya kosong ikut hilang).

@@ -25,6 +25,9 @@ import PageLayout from '../layout/PageLayout';
 import { EmptyState, StatTile, StatusBadge } from '../moduleAtoms';
 import { AccountBadge } from './AccountBadge';
 import BudgetAllocationTab from './BudgetAllocationTab';
+import AturBulanMarketing from './AturBulanMarketing';
+import { punyaCentang } from '@/lib/rbac';
+import { PERISTIWA_BULAN_MARKETING } from '@/lib/bulanMarketing';
 import CycleView from './CycleView';
 import { toast } from 'sonner';
 import { formatRupiah } from '@/lib/format';
@@ -177,13 +180,20 @@ function CreatorTargetFormDialog({ open, onOpenChange, creator, year, month, exi
 }
 
 export default function AccountTargetsModule({ token, scope = 'marketing', moduleId }) {
-  // Bulan Marketing berjalan (WIB): tanggal 26 bulan lalu s/d 25 — owner 11 Nov 2026.
+  // Bulan Marketing berjalan (WIB) — aturan tanggal mulai dari setelan (`lib/waktu.js`, keputusan pengguna 7 Des 2026).
   const [year, setYear]   = useState(() => Number(bulanMarketingWIB().slice(0, 4)));
   const [month, setMonth] = useState(() => Number(bulanMarketingWIB().slice(5, 7)));
   // Tab awal ditentukan dari PROP (bukan sessionStorage): pelajaran sesi #5 —
   // petunjuk tab lewat sessionStorage bergantung urutan mount, sehingga deep-link
   // mendarat di tab pertama dan layar yang diminta seolah tidak ada.
   const [activeTab, setActiveTab] = useState('cycle');
+  // eslint-disable-next-line no-unused-vars
+  const [aturanTick, setAturanTick] = useState(0);   // gambar ulang label rentang setelah aturan bulan diubah
+  useEffect(() => {
+    const segar = () => setAturanTick((t) => t + 1);
+    window.addEventListener(PERISTIWA_BULAN_MARKETING, segar);
+    return () => window.removeEventListener(PERISTIWA_BULAN_MARKETING, segar);
+  }, []);
 
   // Account targets
   const [summary, setSummary]     = useState(null);
@@ -289,6 +299,9 @@ export default function AccountTargetsModule({ token, scope = 'marketing', modul
       testId="account-targets-module"
       title="Target & anggaran"
       subtitle="Target, anggaran, omzet, marjin, dan ROI per toko dalam satu layar."
+      actions={punyaCentang(null, 'mod.mkt_targets.edit') ? (
+        <AturBulanMarketing onSaved={() => { setAturanTick((t) => t + 1); load(); loadCreators(); }} />
+      ) : null}
       filters={(
         <div className="flex items-center gap-1">
           <Button variant="outline" size="icon" onClick={prevMonth} data-testid="cycle-prev-month" title="Bulan sebelumnya" aria-label="Bulan sebelumnya"><ChevronLeft /></Button>
