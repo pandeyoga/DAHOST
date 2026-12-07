@@ -83,3 +83,8 @@ def test_izin_baca_semua_ubah_centang_target():
     assert mc.is_self_service("GET", PATH)
     mod, act = mc.resolve("PUT", PATH)
     assert (mod["id"], act) == ("mkt_targets", "edit")
+
+
+def test_layar_sama_di_portal_manajemen():
+    """Target & Anggaran juga dibuka dari Portal Manajemen (Siklus Marketing): centang Ubah di sana ikut berlaku."""
+    assert "mgmt_marketing_cycle" in [m["id"] for m in mc.modul_setara("PUT", PATH, otomatis=False)]
