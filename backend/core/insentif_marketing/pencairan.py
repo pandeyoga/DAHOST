@@ -113,3 +113,165 @@ def ringkas_penerima(batches: list, umum: dict, hari_ini: date) -> list:
             p["status"] = "belum_jatuh_tempo"
         out.append(p)
     return sorted(out, key=lambda p: (p["status"] != "siap", -p["bruto"], (p["nama"] or "").lower()))
+
+
+# ══════════════════════════════ cairkan (Keuangan) ══════════════════════════════
+PAYOUT = "marketing_incentive_payouts"
+SUMBER_CAIR = "marketing_incentive_payment"
+MODE_BUTUH_KARYAWAN = ("masuk_gaji", "potong_saat_cair")
+
+
+def _now():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)
+
+
+def _rp(v) -> str:
+    return "Rp" + f"{int(round(v or 0)):,}".replace(",", ".")
+
+
+def ref_cair(payout_id: str) -> str:
+    return f"insentifcair:{payout_id}"
+
+
+async def _batch_disetujui(db) -> list:
+    from core.insentif_marketing.kunci import BATCH
+    return await db[BATCH].find({"status": "disetujui"}, {"_id": 0}).to_list(500)
+
+
+async def _ubah_status_baris(db, perubahan: dict, dari: tuple, ke: str, payout_id: Optional[str]) -> int:
+    """perubahan = {batch_id: {baris_id, ...}} → status_cair ``dari`` → ``ke``. Mengembalikan jumlah baris berubah."""
+    from core.insentif_marketing.kunci import BATCH
+    n = 0
+    for batch_id, ids in perubahan.items():
+        doc = await db[BATCH].find_one({"id": batch_id}, {"_id": 0, "baris": 1})
+        baris = []
+        for r in (doc or {}).get("baris") or []:
+            if r.get("id") in ids and r.get("status_cair") in dari:
+                r = {**r, "status_cair": ke}
+                if payout_id:
+                    r["payout_id"] = payout_id
+                else:
+                    r.pop("payout_id", None)
+                n += 1
+            baris.append(r)
+        await db[BATCH].update_one({"id": batch_id}, {"$set": {"baris": baris}})
+    return n
+
+
+async def cairkan(db, penerima_id: str, *, tanggal, cash_account_id: Optional[str], user: dict) -> dict:
+    """Cairkan semua baris jatuh tempo satu penerima → dokumen pencairan + jurnal Dr hutang / Cr bank (± PPh 21)."""
+    from fastapi import HTTPException
+    from core.entities import DA
+    from core.insentif_marketing import jurnal as J
+    from core.insentif_marketing import pajak as Pj
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    from routes import rahaza_payroll_shared as shared
+    from routes import rahaza_posting as rp
+
+    d = await periksa_tanggal_transaksi(db, tanggal, entity=DA, sumber=SUMBER_CAIR, label="Tanggal cair")
+    rows = ringkas_penerima(await _batch_disetujui(db), await setelan_pencairan(db), d)
+    p = next((r for r in rows if r["penerima_id"] == penerima_id), None)
+    if not p or p["status"] != "siap":
+        alasan = LABEL_STATUS.get((p or {}).get("status"), "tidak ada insentif yang menunggu")
+        raise HTTPException(409, f"Insentif penerima ini belum bisa dicairkan: {alasan.lower()}.")
+    staf = p["jenis"] != "kreator"
+    employee_id = None
+    if staf:
+        u = await db.users.find_one({"id": penerima_id}, {"_id": 0, "employee_id": 1}) or {}
+        employee_id = u.get("employee_id")
+    kena = [r for r in p["baris"] if staf and r.get("pph21_mode") in MODE_BUTUH_KARYAWAN]
+    if kena and not employee_id:
+        raise HTTPException(409, f"{p['nama']} belum terhubung ke data karyawan — hubungkan di Portal SDM supaya "
+                                 "PPh 21 insentifnya bisa dihitung.")
+    taxable = max(0, sum(int(r.get("nominal") or 0) for r in kena))
+    potong = max(0, sum(int(r.get("nominal") or 0) for r in kena if r.get("pph21_mode") == "potong_saat_cair"))
+    pph = (await Pj.perkiraan_pph21(db, employee_id, potong))["pph21"] if potong else 0
+    bulan_pajak, run_draf = (await Pj.bulan_pajak(db, d)) if taxable else (None, None)
+    akun = await shared.resolve_payment_account(db, cash_account_id=cash_account_id,
+                                                purpose="Pencairan insentif Marketing")
+    bruto = int(p["bruto"])
+    neto = bruto - pph
+    perubahan: dict = {}
+    for r in p["baris"]:
+        perubahan.setdefault(r["batch_id"], set()).add(r["id"])
+    import uuid
+    payout_id = str(uuid.uuid4())
+    if await _ubah_status_baris(db, perubahan, ("menunggu",), "cair", payout_id) != len(p["baris"]):
+        await _ubah_status_baris(db, perubahan, ("cair",), "menunggu", None)
+        raise HTTPException(409, "Sebagian baris baru saja dicairkan atau diubah — muat ulang lalu coba lagi.")
+    m = await J.mapping(db)
+    hutang = m["credit_payable_staf" if staf else "credit_payable_kreator"]
+    desc = f"Pencairan insentif Marketing — {p['nama']}"
+    lines = [{"account_code": hutang, "debit": bruto, "credit": 0, "description": desc},
+             {"account_code": akun["gl_code"], "debit": 0, "credit": neto, "description": desc}]
+    if pph:
+        lines.append({"account_code": m["credit_tax_pph21"], "debit": 0, "credit": pph,
+                      "description": f"PPh 21 insentif Marketing — {p['nama']}"})
+    hasil = await rp._create_posted_je(db, d, desc, SUMBER_CAIR, ref_cair(payout_id), lines, user, entity=DA)
+    if not hasil.get("ok"):
+        await _ubah_status_baris(db, perubahan, ("cair",), "menunggu", None)
+        raise HTTPException(409, f"Jurnal pencairan gagal dibuat: {rp.posting_error_message(hasil)}")
+    jumlah = await db[PAYOUT].count_documents({"nomor": {"$regex": f"^CAIR-INS-{d.strftime('%Y%m')}-"}})
+    doc = {
+        "id": payout_id, "nomor": f"CAIR-INS-{d.strftime('%Y%m')}-{jumlah + 1:03d}", "status": "cair",
+        "penerima_id": penerima_id, "penerima_nama": p["nama"], "penerima_jenis": p["jenis"],
+        "employee_id": employee_id,
+        "baris": [{"batch_id": r["batch_id"], "baris_id": r["id"], "periode": r["periode"], "nominal": int(r["nominal"]),
+                   "pph21_mode": r.get("pph21_mode")} for r in p["baris"]],
+        "bruto": bruto, "pph21": pph, "neto": neto, "tanggal": d.isoformat(), "bulan_pajak": bulan_pajak,
+        "pajak": {"taxable": taxable, "pph21": pph},
+        "akun": {"gl_code": akun.get("gl_code"), "nama": akun.get("name"), "cash_account_id": akun.get("cash_account_id")},
+        "je_id": hasil.get("je_id"), "je_number": hasil.get("je_number"),
+        "dibuat_oleh": user.get("id"), "dibuat_oleh_nama": user.get("name") or user.get("email") or "",
+        "created_at": _now(),
+    }
+    await db[PAYOUT].insert_one(dict(doc))
+    if run_draf:
+        await db.rahaza_payroll_runs.update_one({"id": run_draf}, {"$push": {"warnings": {
+            "type": "insentif_baru", "employee_id": employee_id, "employee_name": p["nama"],
+            "message": f"Insentif Marketing {_rp(taxable)} cair {d.isoformat()} sesudah gaji ini dihitung — hitung ulang "
+                       "gaji supaya PPh 21-nya ikut."}}})
+    return doc
+
+
+async def batal_cair(db, payout_id: str, user: dict, alasan: str) -> dict:
+    """Batalkan pencairan: jurnal void/pembalik, baris kembali menunggu. Ditolak bila gaji bulan pajaknya sudah diajukan."""
+    from fastapi import HTTPException
+    from core.entities import DA
+    from core.insentif_marketing import pajak as Pj
+    from routes import rahaza_posting as rp
+
+    if len((alasan or "").strip()) < 10:
+        raise HTTPException(422, "Alasan pembatalan wajib, minimal 10 huruf.")
+    doc = await db[PAYOUT].find_one({"id": payout_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Pencairan tidak ditemukan.")
+    if doc.get("status") != "cair":
+        raise HTTPException(409, "Pencairan ini sudah dibatalkan.")
+    if float((doc.get("pajak") or {}).get("taxable") or 0) > 0 and doc.get("bulan_pajak") \
+            and await Pj.run_bulan_sudah_lewat_draf(db, doc["bulan_pajak"]):
+        raise HTTPException(409, f"Gaji bulan {doc['bulan_pajak']} sudah diajukan — PPh 21 insentif ini sudah ikut "
+                                 "dihitung. Kembalikan gaji itu ke draf dulu.")
+    hasil = await rp._void_je_by_source(db, SUMBER_CAIR, ref_cair(payout_id), user, alasan, entity=DA)
+    if not hasil.get("ok"):
+        raise HTTPException(409, f"Jurnal pencairan gagal dibatalkan: {hasil.get('error')}")
+    perubahan: dict = {}
+    for r in doc.get("baris") or []:
+        perubahan.setdefault(r["batch_id"], set()).add(r["baris_id"])
+    await _ubah_status_baris(db, perubahan, ("cair",), "menunggu", None)
+    await db[PAYOUT].update_one({"id": payout_id}, {"$set": {
+        "status": "batal", "alasan_batal": alasan.strip(), "dibatalkan_oleh": user.get("id"),
+        "dibatalkan_oleh_nama": user.get("name") or user.get("email") or "", "dibatalkan_pada": _now()}})
+    return await db[PAYOUT].find_one({"id": payout_id}, {"_id": 0})
+
+
+async def lepas_tahan(db, batch_id: str, baris_ids: list, user: dict) -> int:
+    """Baris ``ditahan`` → ``menunggu`` (semua baris ditahan di batch bila ``baris_ids`` kosong)."""
+    from core.insentif_marketing.kunci import BATCH
+    doc = await db[BATCH].find_one({"id": batch_id}, {"_id": 0, "baris": 1, "status": 1})
+    if not doc:
+        from fastapi import HTTPException
+        raise HTTPException(404, "Batch insentif tidak ditemukan.")
+    ids = set(baris_ids or [r.get("id") for r in doc.get("baris") or []])
+    return await _ubah_status_baris(db, {batch_id: ids}, ("ditahan",), "menunggu", None)
