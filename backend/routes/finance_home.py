@@ -146,6 +146,16 @@ async def _todo(db, today: date, ar: dict, ap: dict, entity: str = DA) -> list[d
             "tertunda", level="warning")
     except Exception:  # noqa: BLE001 — Beranda tetap tampil
         log.exception("hitung jurnal tertunda gagal")
+    # 7 Des 2026: insentif Marketing (CV DA) — penerima yang jatuh tempo (mulai tanggal cair) dan siap dicairkan.
+    if entity in (DA, ALL):
+        try:
+            from core.insentif_marketing import pencairan as _ins
+            umum = await _ins.setelan_pencairan(db)
+            siap = [r for r in _ins.ringkas_penerima(await _ins._batch_disetujui(db), umum, today) if r["status"] == "siap"]
+            add("insentif_cair", len(siap), "penerima insentif Marketing siap dicairkan", "marketing-incentive",
+                "pencairan", sum(r["bruto"] for r in siap), "warning")
+        except Exception:  # noqa: BLE001 — Beranda tetap tampil
+            log.exception("pengingat insentif Marketing gagal")
     add("settle_unverified", await db[SETTLEMENTS].count_documents({"math_verified": False}) if entity in (DA, ALL) else 0,
         "laporan dana marketplace masih ada selisih hitungan", "fin-marketplace-settlement", "settlements",
         level="warning")

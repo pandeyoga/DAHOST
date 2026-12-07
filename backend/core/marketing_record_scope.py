@@ -150,6 +150,8 @@ BEBAS: Dict[str, str] = {
         "Skema insentif berlaku untuk beberapa toko sekaligus — dijaga centang modul Insentif & Bonus Marketing.",
     f"{M}/incentive/batch/{{periode}}":
         "Batch insentif satu bulan memuat semua toko — dijaga centang modul Insentif & Bonus Marketing.",
+    f"{M}/incentive/pencairan/{{payout_id}}":
+        "Pencairan insentif satu penerima (bukan rekaman toko) — dijaga centang Pembayaran & Pencairan Uang.",
     f"{M}/advanced-ai/ab-tests/{{exp_id}}":
         "Eksperimen A/B tidak tercatat per toko (hanya platform) — rekaman tanpa toko, lihat laporan.",
     f"{M}/advanced-ai/ab-tests/{{exp_id}}/variants/{{variant_id}}":

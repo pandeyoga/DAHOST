@@ -113,3 +113,35 @@ def test_batch_belum_dihitung(db):
 def test_daftar_periode_bulan_siap(db):
     r = run(mi.daftar_periode(_Req(SPV)))
     assert r["bulan_siap"] == "2026-11" and r["periode"] == []
+
+
+# ── PR 3: pencairan (hanya Keuangan yang mencairkan) ──
+@pytest.mark.parametrize("method,path,modul,aksi", [
+    ("GET", f"{P}/pencairan", "mkt_incentive", "view"),
+    ("POST", f"{P}/pencairan", "fin_pencairan", "approve"),
+    ("POST", f"{P}/pencairan/x1/batal", "fin_pencairan", "approve"),
+    ("POST", f"{P}/batch/2026-11/lepas", "mkt_incentive", "approve"),
+    ("GET", f"{P}/setelan-pencairan", "mkt_incentive", "view"),
+    ("PUT", f"{P}/setelan-pencairan", "mkt_incentive", "edit"),
+])
+def test_rute_pencairan(method, path, modul, aksi):
+    mod, act = mc.resolve(method, path)
+    assert (mod["id"], act) == (modul, aksi)
+
+
+def test_layar_insentif_juga_di_portal_keuangan():
+    assert "finance" in mc.MODULE_BY_ID["mkt_incentive"]["also_portals"]
+
+
+def test_setelan_pencairan_simpan_dan_tolak(db):
+    r = run(mi.ubah_setelan_pencairan(mi.SetelanIn(nilai={"tanggal_cair": 10, "minimum": 250_000}), _Req(SPV)))
+    assert r["tanggal_cair"] == 10 and r["minimum"] == 250_000
+    assert run(mi.baca_setelan_pencairan(_Req(SPV)))["tanggal_cair"] == 10
+    with pytest.raises(HTTPException) as e:
+        run(mi.ubah_setelan_pencairan(mi.SetelanIn(nilai={"tanggal_cair": 31}), _Req(SPV)))
+    assert e.value.status_code == 422
+
+
+def test_daftar_pencairan_kosong(db):
+    r = run(mi.daftar_pencairan(_Req(SPV)))
+    assert r["penerima"] == [] and r["riwayat"] == [] and r["setelan"]["tanggal_cair"] == 5
