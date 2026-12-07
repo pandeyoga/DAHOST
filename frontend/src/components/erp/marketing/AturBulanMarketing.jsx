@@ -12,13 +12,11 @@ import { Button } from '@/components/ui/button';
 import SmartNativeSelect from '@/components/ui/smart-native-select';
 import FormPopup, { Isian } from '@/components/ui/form-popup';
 import { apiFetch } from '@/lib/apiFetch';
-import { addMonthsYM, aturVersiBulanMarketing } from '@/lib/waktu';
+import { addMonthsYM, aturVersiBulanMarketing, namaBulanPanjang } from '@/lib/waktu';
 import { formatDateID } from '@/lib/format';
 import { PERISTIWA_BULAN_MARKETING } from '@/lib/bulanMarketing';
 
-const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober',
-  'November', 'Desember'];
-export const namaBulanPanjang = (ym) => `${BULAN[Number(String(ym).slice(5, 7)) - 1]} ${String(ym).slice(0, 4)}`;
+export { namaBulanPanjang };
 
 /** Kalimat aturan satu tanggal mulai. */
 export function kalimatTanggalMulai(hari) {

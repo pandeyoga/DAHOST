@@ -3,7 +3,7 @@
  *
  * Aturan owner: buku ikut bulan kalender; tanggal 1 tiap divisi menyerahkan laporan + bukti ke Accounting, tanggal 2–5
  * Accounting mencocokkan rekening koran dan menyelesaikan laporan bulanan. Panel ini menampilkan, per CV per bulan:
- *   • 10 pemeriksaan otomatis (dihitung server saat dibaca — `core/tutup_buku.py`): Beres / Belum beres / Tidak ada data
+ *   • 11 pemeriksaan otomatis (dihitung server saat dibaca — `core/tutup_buku.py`): Beres / Belum beres / Tidak ada data
  *     (modul yang belum pernah dipakai tidak menahan), dengan tautan ke menu tempat memperbaikinya;
  *   • tanda per divisi: "laporan + bukti diterima" atau "tidak berlaku" (mis. Marketing di CV Sukma) — keduanya dihitung
  *     beres; dicatat Accounting (siapa & kapan);

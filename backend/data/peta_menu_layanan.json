@@ -6059,6 +6059,48 @@
    "/api/marketing/impor-paket/sesi/x/terapkan-pemetaan"
   ]
  ],
+ "marketing-incentive": [
+  [
+   "GET",
+   "/api/marketing/incentive/batch/x"
+  ],
+  [
+   "POST",
+   "/api/marketing/incentive/batch/x/hitung"
+  ],
+  [
+   "POST",
+   "/api/marketing/incentive/batch/x/setujui"
+  ],
+  [
+   "GET",
+   "/api/marketing/incentive/pilihan"
+  ],
+  [
+   "GET",
+   "/api/marketing/incentive/skema"
+  ],
+  [
+   "POST",
+   "/api/marketing/incentive/skema"
+  ],
+  [
+   "PUT",
+   "/api/marketing/incentive/skema"
+  ],
+  [
+   "DELETE",
+   "/api/marketing/incentive/skema/x"
+  ],
+  [
+   "POST",
+   "/api/marketing/incentive/skema/x"
+  ],
+  [
+   "PUT",
+   "/api/marketing/incentive/skema/x"
+  ]
+ ],
  "marketing-integration-settings": [
   [
    "POST",
