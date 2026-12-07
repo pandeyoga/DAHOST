@@ -88,6 +88,35 @@ def _period_window(cfg: dict, today: date | None = None) -> dict:
             "period_months": months, "period_index": idx}
 
 
+def jendela_berakhir_dalam(cfg: dict, dari: date, sampai: date) -> list[dict]:
+    """Jendela periode kreator yang HARI TERAKHIRNYA (``end`` − 1 hari) jatuh di [dari, sampai].
+
+    Dipakai modul Insentif & bonus Marketing (7 Des 2026): kreator masuk batch bulan Marketing tempat jendelanya
+    berakhir. Jendela dihitung maju dari ``period_start`` — sama dengan ``_period_window``."""
+    months = max(1, int(cfg.get("period_months") or DEFAULT_PERIOD_MONTHS))
+    try:
+        start = date.fromisoformat(str(cfg.get("period_start") or "")[:10])
+    except ValueError:
+        return []
+    out, idx = [], 0
+    while idx <= 400:
+        end = _add_months(start, months)
+        last = end - timedelta(days=1)
+        if last > sampai:
+            break
+        if last >= dari:
+            out.append({"start": start.isoformat(), "end": end.isoformat(), "period_months": months,
+                        "period_index": idx})
+        start, idx = end, idx + 1
+    return out
+
+
+async def _tolak_bila_terkunci(db, creator_id: str, tanggal: str) -> None:
+    from core.insentif_marketing.kunci import jendela_terkunci
+    if await jendela_terkunci(db, creator_id, tanggal):
+        raise HTTPException(409, "Periode insentif kreator ini sudah disetujui — entri tidak bisa diubah.")
+
+
 def _norm_cfg(raw: dict | None) -> dict:
     raw = raw or {}
     return {
@@ -108,9 +137,11 @@ async def _creator(db, creator_id: str) -> dict:
     return c
 
 
-async def _summary(db, creator: dict) -> dict:
+async def _summary(db, creator: dict, jendela: dict | None = None) -> dict:
+    """Ringkasan insentif kreator untuk jendela yang memuat hari ini, atau ``jendela`` yang diberikan (jendela yang
+    sudah lewat — dipakai batch Insentif & bonus Marketing; satu rumus untuk layar KOL dan batch)."""
     cfg = _norm_cfg(creator.get("incentive"))
-    win = _period_window(cfg)
+    win = dict(jendela) if jendela else _period_window(cfg)
     from core import kreator_per_toko as _kt   # 19 Nov 2026: tipe kerja sama per toko
     ctype = _kt.tipe_insentif(creator)
     rows = await db[ENTRIES].find(
@@ -202,6 +233,7 @@ async def add_entry(creator_id: str, body: EntryIn, request: Request):
         date.fromisoformat(body.date[:10])
     except ValueError:
         raise HTTPException(400, "tanggal harus YYYY-MM-DD") from None
+    await _tolak_bila_terkunci(db, creator_id, body.date[:10])
     doc = {
         "id": str(uuid.uuid4()), "creator_id": creator_id,
         "date": body.date[:10], "pcs": int(body.pcs),
@@ -222,6 +254,9 @@ async def del_entry(creator_id: str, entry_id: str, request: Request):
     await require_auth(request)
     db = get_db()
     creator = await _creator(db, creator_id)
+    entri = await db[ENTRIES].find_one({"id": entry_id, "creator_id": creator_id}, {"_id": 0, "date": 1})
+    if entri:
+        await _tolak_bila_terkunci(db, creator_id, entri.get("date"))
     res = await db[ENTRIES].delete_one({"id": entry_id, "creator_id": creator_id})
     if not res.deleted_count:
         raise HTTPException(404, "Entri tracker tidak ditemukan")

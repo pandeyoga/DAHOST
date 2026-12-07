@@ -335,8 +335,20 @@ async def _antar_cv(db, period: str, ent: str) -> dict:
             "selisih": [{"label": p.get("label"), "selisih": p.get("difference")} for p in pairs if not p.get("balanced")]}
 
 
+# ── 11. insentif Marketing (7 Des 2026) ──────────────────────────────────────────────────────────────────────────
+async def _insentif(db, period: str, ent: str) -> dict:
+    """Batch insentif bulan Marketing yang namanya sama dengan bulan buku (bulan Marketing dinamai bulan akhirnya)."""
+    if ent != DA:            # toko marketplace & gaji = CV Dewi Aditya
+        return {"berlaku": False}
+    from core.insentif_marketing.kunci import BATCH, SKEMA
+    dipakai = await _ada(db, SKEMA, {"aktif": True}) or await _ada(db, BATCH)
+    b = await db[BATCH].find_one({"periode": period}, {"_id": 0, "status": 1})
+    return {"berlaku": True, "dipakai": bool(dipakai), "status": (b or {}).get("status")}
+
+
 _PENGUMPUL = {"jurnal": _jurnal, "draf": _draf, "bank": _bank, "marketplace": _marketplace, "opname": _opname,
-              "tagihan": _tagihan, "kasbon": _kasbon, "gaji": _gaji, "penyusutan": _penyusutan, "antar_cv": _antar_cv}
+              "tagihan": _tagihan, "kasbon": _kasbon, "gaji": _gaji, "penyusutan": _penyusutan, "antar_cv": _antar_cv,
+              "insentif": _insentif}
 
 
 async def _aman(kode: str, fn, db, period: str, ent: str) -> dict:
@@ -348,7 +360,7 @@ async def _aman(kode: str, fn, db, period: str, ent: str) -> dict:
 
 
 async def kumpulkan_fakta(db, period: str, ent: str, *, antar_cv: Optional[dict] = None) -> dict:
-    """Fakta 10 pemeriksaan; pengumpul berjalan bersamaan. `antar_cv` = hasil saldo antar CV yang sudah dihitung
+    """Fakta 11 pemeriksaan; pengumpul berjalan bersamaan. `antar_cv` = hasil saldo antar CV yang sudah dihitung
     (laporannya sama untuk kedua CV — Beranda Gabungan menghitungnya sekali)."""
     tb.rentang(period)   # ValueError bila kode periode rusak
     kode = [k for k in _PENGUMPUL if not (k == "antar_cv" and antar_cv is not None)]

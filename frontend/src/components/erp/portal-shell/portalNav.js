@@ -795,9 +795,11 @@ export const PORTAL_NAV = {
         // sesi #34 — UANG yang benar-benar cair dari marketplace. Dipisah dari
         // section penjualan karena isinya bukan arus pesanan melainkan arus kas,
         // dan karena section penjualan sudah 8 pintu (batas INV-NAV-01).
-        label: 'UANG TOKO: ANGGARAN',
+        label: 'UANG TOKO: ANGGARAN & INSENTIF',
         items: [
           { id: 'marketing-targets',     label: 'Target & Anggaran', icon: Target },
+          // 7 Des 2026: insentif & bonus penjualan Marketing (staf + kreator), centang modul sendiri.
+          { id: 'marketing-incentive',   label: 'Insentif & Bonus',  icon: Award },
         ],
       },
       {

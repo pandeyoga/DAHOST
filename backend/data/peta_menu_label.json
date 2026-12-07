@@ -571,6 +571,12 @@
    "toko"
   ]
  },
+ "marketing-incentive": {
+  "label": "Insentif & Bonus",
+  "portal": [
+   "toko"
+  ]
+ },
  "marketing-integration-settings": {
   "label": "Integrasi API",
   "portal": [

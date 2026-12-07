@@ -449,6 +449,10 @@ MODULES: list[dict] = [
     # 7 Des 2026: + setelan bulan Marketing (tanggal mulai berversi) — diatur dari layar Target & Anggaran.
     _m("toko", "mkt_targets", "Target & Anggaran", ["marketing-targets"],
        ["/api/marketing/targets", "/api/marketing/budget", "/api/marketing/settings/bulan"], _ALL, _TOKO),
+    # 7 Des 2026 (keputusan pengguna): insentif & bonus penjualan Marketing (staf + kreator) — nominal per orang, jadi
+    # kotak centang sendiri (MODUL_TANPA_IKUT_OTOMATIS). Mencairkan = Pembayaran & Pencairan Uang (Keuangan).
+    _m("toko", "mkt_incentive", "Insentif & Bonus Marketing", ["marketing-incentive"], ["/api/marketing/incentive"],
+       ("view", "create", "edit", "delete", "approve", "export"), {"view": ["toko.view"]}),
     _m("toko", "mkt_content", "Kalender Konten, Diskon, Iklan & Peluncuran",
        ["marketing-content-calendar", "marketing-discounts", "marketing-product-launches"],
        ["/api/marketing/content-calendar", "/api/marketing/discounts", "/api/marketing/product-launches",
@@ -548,6 +552,9 @@ ENDPOINT_RULES: list[tuple[str, str, str, str]] = [
     ("POST", r"/api/rahaza/grn-qc/inspect/[^/]+", "wh_receiving", "approve"),
     # 7 Des 2026: setelan bulan Marketing = Target & Anggaran · Ubah (bacanya swalayan, lihat SELF_SERVICE).
     ("PUT", r"/api/marketing/settings/bulan", "mkt_targets", "edit"),
+    # 7 Des 2026: insentif Marketing — hitung draf = Tambah, setujui batch = Setujui.
+    ("POST", r"/api/marketing/incentive/batch/[^/]+/hitung", "mkt_incentive", "create"),
+    ("POST", r"/api/marketing/incentive/batch/[^/]+/setujui", "mkt_incentive", "approve"),
     # Uang keluar → Keuangan › Pembayaran & Pencairan Uang (K25).
     ("PATCH", r"/api/dewi/kasbon/requests/[^/]+/disburse", "fin_pencairan", "approve"),
     ("POST", r"/api/hr/expenses/claims/[^/]+/disburse", "fin_pencairan", "approve"),
@@ -839,6 +846,8 @@ MODUL_TANPA_IKUT_OTOMATIS: dict[str, str] = {
     "fin_exec_report": "Laporan Eksekutif memuat total gaji, jadi dicentang sendiri (keputusan owner K33).",
     # 14 Nov 2026 (tahap 2): "Input atas nama CMT" berdampak langsung ke tagihan CMT — kotak centang sendiri.
     "prod_cmt_override": "Input atas nama Vendor CMT berdampak ke tagihan CMT, jadi dicentang sendiri.",
+    # 7 Des 2026: nominal insentif per orang (setara data gaji) — dicentang sendiri.
+    "mkt_incentive": "Insentif Marketing memuat nominal per orang, jadi dicentang sendiri.",
 }
 assert all(m in MODULE_BY_ID for m in MODUL_TANPA_IKUT_OTOMATIS), "MODUL_TANPA_IKUT_OTOMATIS: modul tidak ada"
 

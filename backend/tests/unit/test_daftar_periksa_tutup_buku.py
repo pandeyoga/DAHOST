@@ -75,6 +75,7 @@ def _semua_kosong():
         "penyusutan": {"aset_dipakai": False, "akrual_dipakai": False, "penyusutan_belum": 0, "akrual_draf": 0,
                        "akrual_belum_balik": 0, "berulang_belum": 0},
         "antar_cv": {"dipakai": False, "seimbang": True, "selisih": []},
+        "insentif": {"berlaku": True, "dipakai": False, "status": None},
     }
 
 
@@ -99,7 +100,7 @@ def test_tanggal_target_ikut_bulan_kalender():
 
 def test_modul_tak_dipakai_terbaca_tidak_ada_data_bukan_gagal():
     dp = tb.susun_daftar(_semua_kosong(), period_code=BULAN, entity="DA", today=HARI, serah=_semua_diterima())
-    assert [i["kode"] for i in dp["items"]] == [k for k, _ in tb.PEMERIKSAAN] and len(dp["items"]) == 10
+    assert [i["kode"] for i in dp["items"]] == [k for k, _ in tb.PEMERIKSAAN] and len(dp["items"]) == 11
     status = {i["kode"]: i["status"] for i in dp["items"]}
     assert status["jurnal"] == tb.OK and status["draf"] == tb.OK
     for kode in ("bank", "marketplace", "opname", "tagihan", "kasbon", "gaji", "penyusutan", "antar_cv"):
@@ -173,9 +174,10 @@ def test_temuan_terbaca_dengan_jumlah_dan_tautan():
     f["penyusutan"] = {"aset_dipakai": True, "akrual_dipakai": True, "penyusutan_belum": 2, "akrual_draf": 1,
                        "akrual_belum_balik": 1, "berulang_belum": 0}
     f["antar_cv"] = {"dipakai": True, "seimbang": False, "selisih": [{"label": "Hutang DA ke Sukma", "selisih": 250_000.0}]}
+    f["insentif"] = {"berlaku": True, "dipakai": True, "status": "draf"}
     dp = tb.susun_daftar(f, period_code=BULAN, entity="DA", today=HARI, serah=_semua_diterima())
     assert all(i["status"] == tb.BELUM for i in dp["items"]), [(i["kode"], i["status"]) for i in dp["items"]]
-    assert dp["lengkap"] is False and dp["ringkas"]["periksa_belum"] == 10
+    assert dp["lengkap"] is False and dp["ringkas"]["periksa_belum"] == 11
     j = _item(dp, "jurnal")
     assert j["jumlah"] == 3 and "Faktur pemasok 2" in j["keterangan"]
     d = _item(dp, "draf")
@@ -641,3 +643,32 @@ def test_beranda_pengingat_dari_tanggal_satu_sampai_bulan_lalu_ditutup():
     assert {t["key"]: t for t in _todo(db, date(2026, 11, 6))}["tutup_buku"]["level"] == "danger"
     db.rahaza_periods.docs[1]["status"] = "closed"
     assert "tutup_buku" not in {t["key"] for t in _todo(db, date(2026, 11, 2))}
+
+
+# ── 7 Des 2026: butir "Insentif Marketing disetujui" (core.insentif_marketing) ──
+def test_insentif_marketing_butir_daftar_periksa():
+    f = _semua_kosong()
+    it = _item(tb.susun_daftar(f, period_code=BULAN, entity="DA", today=HARI), "insentif")
+    assert it["status"] == tb.KOSONG
+    f["insentif"] = {"berlaku": True, "dipakai": True, "status": None}
+    it = _item(tb.susun_daftar(f, period_code=BULAN, entity="DA", today=HARI), "insentif")
+    assert it["status"] == tb.BELUM and "belum dihitung" in it["keterangan"]
+    assert it["tautan"][0]["modul"] == "marketing-incentive"
+    f["insentif"]["status"] = "draf"
+    it = _item(tb.susun_daftar(f, period_code=BULAN, entity="DA", today=HARI), "insentif")
+    assert it["status"] == tb.BELUM and "draf" in it["keterangan"]
+    f["insentif"]["status"] = "disetujui"
+    assert _item(tb.susun_daftar(f, period_code=BULAN, entity="DA", today=HARI), "insentif")["status"] == tb.OK
+    f["insentif"] = {"berlaku": False}
+    it = _item(tb.susun_daftar(f, period_code=BULAN, entity="SMU", today=HARI), "insentif")
+    assert it["status"] == tb.KOSONG and "CV Dewi Aditya" in it["keterangan"]
+
+
+def test_fakta_insentif_marketing():
+    db = _db()
+    assert run(tbf._insentif(db, "2026-11", "SMU")) == {"berlaku": False}
+    assert run(tbf._insentif(db, "2026-11", "DA")) == {"berlaku": True, "dipakai": False, "status": None}
+    db.marketing_incentive_schemes.docs = [{"id": "s1", "aktif": True}]
+    db.marketing_incentive_batches.docs = [{"id": "b1", "periode": "2026-11", "status": "draf"}]
+    assert run(tbf._insentif(db, "2026-11", "DA")) == {"berlaku": True, "dipakai": True, "status": "draf"}
+    assert run(tbf._insentif(db, "2026-10", "DA"))["status"] is None

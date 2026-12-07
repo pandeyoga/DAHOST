@@ -585,6 +585,7 @@ from routes.product_costing import router as product_costing_router  # 2026-08-2
 from routes.production_sewing_cost import router as production_sewing_cost_router  # sesi #34: biaya jahit SPK + HPP batch FIFO
 from routes.marketing_kol_incentive import router as marketing_kol_incentive_router  # sesi #34: insentif & tipe kreator
 from routes.marketing_settings import router as marketing_settings_router  # 7 Des 2026: setelan bulan Marketing
+from routes.marketing_incentive import router as marketing_incentive_router  # 7 Des 2026: insentif & bonus Marketing
 from routes.rnd_product_viewer import router as rnd_product_viewer_router  # sesi #34: viewer produk final RnD + status SSOT
 from routes.marketing_creator_weekly_report import router as marketing_creator_weekly_report_router  # sesi #35: rapor kreator mingguan
 # FASE 4 (E10 DELETE): rahaza_work_orders & rahaza_execution → routes/_archive/rahaza_multistage/
@@ -775,6 +776,7 @@ app.include_router(product_costing_router, dependencies=_DENY_MKT)  # 2026-08-23
 app.include_router(production_sewing_cost_router, dependencies=_DENY_EXTERNAL_AND_MKT)  # sesi #34: biaya jahit SPK per SKU/pcs + HPP batch FIFO
 app.include_router(marketing_kol_incentive_router, dependencies=_DENY_EXTERNAL)  # sesi #34: insentif kreator per pcs + periode 3 bulan
 app.include_router(marketing_settings_router, dependencies=_DENY_EXTERNAL)  # 7 Des 2026: bulan Marketing mulai tanggal berapa (berversi)
+app.include_router(marketing_incentive_router, dependencies=_DENY_EXTERNAL)  # 7 Des 2026: insentif & bonus Marketing (skema, hitung, setujui)
 app.include_router(rnd_product_viewer_router, dependencies=_DENY_EXTERNAL_AND_MKT)  # sesi #34: katalog produk final RnD + status sync marketing/produksi
 app.include_router(marketing_creator_weekly_report_router, dependencies=_DENY_EXTERNAL)  # sesi #35: rapor kreator mingguan (7 hari bergulir)
 # FASE 4: rahaza_work_orders_router & rahaza_execution_router diarsip (E10 DELETE)

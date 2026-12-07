@@ -774,6 +774,13 @@ _KONFIGURASI += " rahaza_payroll_rule_groups rahaza_payroll_rule_sets "
 REGISTRY.update({"finance_tutup_buku_serah": "finance"})
 _KONFIGURASI += " finance_tutup_buku_serah "
 # ── akhir daftar periksa tutup buku ──
+# 2026-12-07 — Marketing: Insentif & bonus Marketing (`core.insentif_marketing`). Skema = konfigurasi (bertahan saat
+# cutoff); batch per bulan Marketing & pencairan = transaksi (berjurnal).
+REGISTRY.update({"marketing_incentive_schemes": "marketing", "marketing_incentive_batches": "marketing",
+                 "marketing_incentive_payouts": "marketing"})
+_KONFIGURASI += " marketing_incentive_schemes "
+_TRANSAKSI += " marketing_incentive_batches marketing_incentive_payouts "
+# ── akhir insentif Marketing ──
 
 
 def _kind_table() -> dict[str, str]:
