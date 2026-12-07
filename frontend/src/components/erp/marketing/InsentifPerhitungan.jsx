@@ -9,14 +9,14 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import TabelData from '@/components/ui/tabel-data';
 import TombolUnduh from '@/components/ui/tombol-unduh';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { apiFetch } from '@/lib/apiFetch';
+import { formatDateID } from '@/lib/format';
 import { addMonthsYM, bulanMarketingWIB, labelRentangBulanMarketing, namaBulanPanjang } from '@/lib/waktu';
 import { punyaCentang } from '@/lib/rbac';
 import { batalkanPersetujuan, useBolehBatal } from '@/lib/batalSetuju';
 import PageLayout from '../layout/PageLayout';
-import { EmptyState, Notice, StatTile, StatusBadge } from '../moduleAtoms';
+import { EmptyState, Notice, StatTile } from '../moduleAtoms';
 import { LABEL_JENIS_BARIS, LABEL_STATUS_BATCH, ringkasPerPenerima, rupiah } from './insentifMarketing';
 
 const pct = (v) => (v == null ? '—' : `${String(v).replace('.', ',')}%`);
@@ -36,36 +36,28 @@ function DasarBaris({ b }) {
 
 function RincianPenerima({ baris }) {
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Sumber</TableHead>
-          <TableHead>Dasar</TableHead>
-          <TableHead>Komponen</TableHead>
-          <TableHead className="text-right">Nominal</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {baris.map((b) => (
-          <TableRow key={b.id}>
-            <TableCell>
+    <ul className="divide-y text-sm" data-testid="insentif-rincian">
+      {baris.map((b) => (
+        <li key={b.id} className="space-y-0.5 py-2">
+          <div className="flex items-start justify-between gap-3">
+            <span>
               <span className="font-medium">{b.toko_nama || b.penerima_nama}</span>
-              <span className="block text-xs text-muted-foreground">
-                {LABEL_JENIS_BARIS[b.jenis]}{b.skema_nama ? ` · ${b.skema_nama}` : ''}
+              <span className="text-muted-foreground">
+                {` · ${LABEL_JENIS_BARIS[b.jenis]}`}{b.skema_nama ? ` · ${b.skema_nama}` : ''}
                 {b.koreksi_dari ? ` · koreksi ${namaBulanPanjang(b.koreksi_dari)}` : ''}
                 {b.jendela ? ` · periode ${b.jendela.start} s/d sebelum ${b.jendela.end}` : ''}
               </span>
-            </TableCell>
-            <TableCell className="text-sm"><DasarBaris b={b} /></TableCell>
-            <TableCell className="text-sm">
-              {(b.komponen || []).map((k) => `${k.label} ${rupiah(k.nominal)}`).join(' · ') || '—'}
-              {b.persen_bagi != null && b.persen_bagi !== 100 ? ` · bagian ${b.persen_bagi}%` : ''}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">{rupiah(b.nominal)}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+            </span>
+            <span className="shrink-0 font-medium tabular-nums">{rupiah(b.nominal)}</span>
+          </div>
+          <div className="text-muted-foreground"><DasarBaris b={b} /></div>
+          <div className="text-muted-foreground">
+            {(b.komponen || []).map((k) => `${k.label} ${rupiah(k.nominal)}`).join(' · ') || '—'}
+            {b.persen_bagi != null && b.persen_bagi !== 100 ? ` · bagian ${b.persen_bagi}%` : ''}
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -101,7 +93,7 @@ export default function InsentifPerhitungan() {
   const setujui = async () => {
     const ok = await confirmDialog({
       title: `Setujui insentif ${namaBulanPanjang(periode)}?`,
-      body: `Total ${rupiah(batch?.total)} dijurnal bertanggal ${batch?.sampai} dan menunggu dicairkan Keuangan.`,
+      body: `Total ${rupiah(batch?.total)} dijurnal bertanggal ${formatDateID(batch?.sampai)} dan menunggu dicairkan Keuangan.`,
       confirmLabel: 'Setujui',
     });
     if (!ok) return;
@@ -181,9 +173,11 @@ export default function InsentifPerhitungan() {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4" data-konten-utama="">
             <StatTile label="Total insentif" value={rupiah(batch?.total)} sub={`${namaBulanPanjang(periode)}`} />
             <StatTile label="Penerima" value={String(penerima.length)} sub={`${(batch?.baris || []).length} baris`} />
-            <StatTile label="Status" value={st.label} accent={st.tone === 'success' ? 'success' : st.tone === 'warning' ? 'warning' : 'default'}
-              sub={batch?.disetujui_oleh_nama ? `oleh ${batch.disetujui_oleh_nama}` : batch?.dihitung_oleh_nama ? `dihitung ${batch.dihitung_oleh_nama}` : '—'} />
-            <StatTile label="Jurnal" value={batch?.je_number || '—'} sub={batch?.je_number ? `tanggal ${batch.sampai}` : 'dibuat saat disetujui'} />
+            <StatTile label="Status" value={st.pendek} accent={st.tone === 'success' ? 'success' : st.tone === 'warning' ? 'warning' : 'default'}
+              sub={batch?.disetujui_oleh_nama ? `disetujui ${batch.disetujui_oleh_nama}`
+                : batch?.dihitung_oleh_nama ? `menunggu persetujuan · dihitung ${batch.dihitung_oleh_nama}` : 'tekan Hitung sesudah bulan selesai'} />
+            <StatTile label="Jurnal" value={batch?.je_number ? 'Sudah dijurnal' : '—'}
+              sub={batch?.je_number ? `${batch.je_number} · ${formatDateID(batch.sampai)}` : 'dibuat saat disetujui'} />
           </div>
           {(batch?.peringatan || []).length > 0 && (
             <Notice tone="warning" title="Perlu diperiksa sebelum disetujui" testId="insentif-peringatan">
@@ -209,7 +203,6 @@ export default function InsentifPerhitungan() {
           { kunci: 'nama', label: 'Penerima', hp: 'judul' },
           { kunci: 'jenis', label: 'Jenis', hp: 'keterangan', isi: (p) => (p.jenis === 'kreator' ? 'Kreator' : 'Staf') },
           { kunci: 'rincian', label: 'Rincian', isi: (p) => p.baris.map((b) => b.toko_nama || LABEL_JENIS_BARIS[b.jenis]).join(', ') },
-          { kunci: 'status', label: 'Status', isi: () => <StatusBadge tone={st.tone} label={st.label} /> },
           { kunci: 'total', label: 'Total', rata: 'kanan', isi: (p) => <span className="tabular-nums">{rupiah(p.total)}</span> },
         ]}
       />

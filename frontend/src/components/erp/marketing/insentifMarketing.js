@@ -4,9 +4,9 @@
  * (pesan sama dengan `hitung.normalisasi_skema`).
  */
 export const LABEL_STATUS_BATCH = {
-  belum: { label: 'Belum dihitung', tone: 'muted' },
-  draf: { label: 'Draf — menunggu persetujuan', tone: 'warning' },
-  disetujui: { label: 'Disetujui', tone: 'success' },
+  belum: { label: 'Belum dihitung', pendek: 'Belum dihitung', tone: 'muted' },
+  draf: { label: 'Draf — menunggu persetujuan', pendek: 'Draf', tone: 'warning' },
+  disetujui: { label: 'Disetujui', pendek: 'Disetujui', tone: 'success' },
 };
 export const LABEL_JENIS_BARIS = { toko: 'Toko', kreator: 'Kreator', koreksi: 'Koreksi' };
 export const LABEL_PPH = {
