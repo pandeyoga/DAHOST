@@ -58,19 +58,76 @@ export function thisMonthWIB(now = new Date()) {
 }
 
 /**
- * Bulan Marketing = tanggal 26 bulan lalu s/d tanggal 25 (owner 11 Nov 2026: "target bulanan
- * cutoffnya dari tanggal 26 - 25"). Dinamai menurut bulan tempat periodenya berakhir:
- * November 2026 = 26 Okt – 25 Nov 2026; mulai 26 Nov sudah Desember.
+ * Bulan Marketing — aturan berversi (keputusan pengguna 7 Des 2026: "marketing cutoff setiap tanggal 1 juga, dan
+ * sekarang cutoff bisa di adjust tanggalnya di pengaturan"). Versi: [{ berlaku_mulai: 'YYYY-MM', hari_mulai: 1..28 }].
+ * hari_mulai 1 = bulan kalender; 26 = tanggal 26 bulan lalu s/d 25 (aturan lama 11 Nov 2026). Bulan dinamai menurut
+ * bulan tempat periodenya BERAKHIR; awal bulan = sehari sesudah akhir bulan sebelumnya (bulan transisi tidak kehilangan
+ * tanggal). Dimuat dari server (`lib/bulanMarketing.muatBulanMarketing`); bawaan = bulan kalender.
  * Sama dengan `backend/core/bulan_marketing.py` — ubah keduanya bersamaan.
  */
-export const HARI_TUTUP_BULAN_MARKETING = 25;
+const _VERSI_BAWAAN = [{ berlaku_mulai: '2000-01', hari_mulai: 1 }];
+let _versiBulan = _VERSI_BAWAAN.map((v) => ({ ...v }));
 const _BLN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
-/** 'YYYY-MM-DD' → 'YYYY-MM' bulan Marketing (tanggal 26 ke atas ikut bulan berikutnya). */
+function _normalVersi(versi) {
+  const out = [];
+  for (const v of versi || []) {
+    const mulai = String(v?.berlaku_mulai || '');
+    const hari = Number(v?.hari_mulai);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mulai) || !Number.isInteger(hari) || hari < 1 || hari > 28) return null;
+    out.push({ berlaku_mulai: mulai, hari_mulai: hari });
+  }
+  if (!out.length) return null;
+  out.sort((a, b) => a.berlaku_mulai.localeCompare(b.berlaku_mulai));
+  return out;
+}
+
+/** Pasang aturan dari server. Versi rusak/kosong → bulan kalender. */
+export function aturVersiBulanMarketing(versi) {
+  _versiBulan = _normalVersi(versi) || _VERSI_BAWAAN.map((v) => ({ ...v }));
+}
+
+export function versiBulanMarketing() {
+  return _versiBulan.map((v) => ({ ...v }));
+}
+
+const _hariAkhirBulan = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+function _hariMulai(y, m) {
+  const kunci = `${y}-${pad(m)}`;
+  let hari = _versiBulan[0].hari_mulai;
+  for (const v of _versiBulan) {
+    if (v.berlaku_mulai <= kunci) hari = v.hari_mulai; else break;
+  }
+  return hari;
+}
+
+/** [tahun, bulan, tanggal] akhir bulan Marketing (y, m). */
+function _akhir(y, m) {
+  const h = _hariMulai(y, m);
+  return [y, m, h === 1 ? _hariAkhirBulan(y, m) : h - 1];
+}
+
+/** [tahun, bulan, tanggal] awal bulan Marketing (y, m) = sehari sesudah akhir bulan sebelumnya. */
+function _awal(y, m) {
+  const py = m === 1 ? y - 1 : y; const pm = m === 1 ? 12 : m - 1;
+  const [ay, am, ad] = _akhir(py, pm);
+  if (ad < _hariAkhirBulan(ay, am)) return [ay, am, ad + 1];
+  return am === 12 ? [ay + 1, 1, 1] : [ay, am + 1, 1];
+}
+
+const _iso = ([y, m, d]) => `${y}-${pad(m)}-${pad(d)}`;
+
+/** 'YYYY-MM' bulan Marketing → 'YYYY-MM-DD' tanggal terakhirnya. */
+export function akhirBulanMarketing(ym) {
+  return _iso(_akhir(Number(String(ym).slice(0, 4)), Number(String(ym).slice(5, 7))));
+}
+
+/** 'YYYY-MM-DD' → 'YYYY-MM' bulan Marketing tempat tanggal itu jatuh. */
 export function bulanMarketingDari(tgl) {
   const s = String(tgl || '');
   let y = Number(s.slice(0, 4)); let m = Number(s.slice(5, 7)); const d = Number(s.slice(8, 10));
-  if (d > HARI_TUTUP_BULAN_MARKETING) { m += 1; if (m > 12) { m = 1; y += 1; } }
+  if (d > _akhir(y, m)[2]) { m += 1; if (m > 12) { m = 1; y += 1; } }
   return `${y}-${pad(m)}`;
 }
 
@@ -79,18 +136,17 @@ export function bulanMarketingWIB(now = new Date()) {
   return bulanMarketingDari(todayWIB(now));
 }
 
-/** 'YYYY-MM' bulan Marketing → { dari: 'YYYY-MM-26' bulan lalu, sampai: 'YYYY-MM-25' }. */
+/** 'YYYY-MM' bulan Marketing → { dari, sampai } ('YYYY-MM-DD', inklusif). */
 export function rentangBulanMarketing(ym) {
   const y = Number(String(ym).slice(0, 4)); const m = Number(String(ym).slice(5, 7));
-  const py = m === 1 ? y - 1 : y; const pm = m === 1 ? 12 : m - 1;
-  return { dari: `${py}-${pad(pm)}-${HARI_TUTUP_BULAN_MARKETING + 1}`, sampai: `${y}-${pad(m)}-${HARI_TUTUP_BULAN_MARKETING}` };
+  return { dari: _iso(_awal(y, m)), sampai: _iso(_akhir(y, m)) };
 }
 
-/** '26 Okt – 25 Nov 2026' untuk bulan Marketing (tahun, bulan 1–12). */
+/** '1 Des – 31 Des 2026' / '26 Okt – 25 Nov 2026' untuk bulan Marketing (tahun, bulan 1–12). */
 export function labelRentangBulanMarketing(y, m) {
-  const py = m === 1 ? y - 1 : y; const pm = m === 1 ? 12 : m - 1;
-  const kiri = `${HARI_TUTUP_BULAN_MARKETING + 1} ${_BLN[pm - 1]}${py !== y ? ` ${py}` : ''}`;
-  return `${kiri} – ${HARI_TUTUP_BULAN_MARKETING} ${_BLN[m - 1]} ${y}`;
+  const [ay, am, ad] = _awal(y, m); const [by, bm, bd] = _akhir(y, m);
+  const kiri = `${ad} ${_BLN[am - 1]}${ay !== by ? ` ${ay}` : ''}`;
+  return `${kiri} – ${bd} ${_BLN[bm - 1]} ${by}`;
 }
 
 /** Tahun berjalan (WIB). */

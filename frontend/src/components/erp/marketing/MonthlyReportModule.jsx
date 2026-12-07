@@ -47,7 +47,7 @@ function Capaian({ actual, target, pct, status, fmt }) {
 }
 
 export default function MonthlyReportModule({ token }) {
-  const [ym] = useState(() => bulanMarketingWIB().split('-').map(Number));   // bulan Marketing 26–25
+  const [ym] = useState(() => bulanMarketingWIB().split('-').map(Number));   // bulan Marketing (aturan dari setelan)
   const [year, setYear]     = useState(ym[0]);
   const [month, setMonth]   = useState(ym[1]);
   const [report, setReport] = useState(null);

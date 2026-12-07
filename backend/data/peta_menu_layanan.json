@@ -6785,6 +6785,14 @@
    "/api/marketing/periods/lock"
   ],
   [
+   "GET",
+   "/api/marketing/settings/bulan"
+  ],
+  [
+   "PUT",
+   "/api/marketing/settings/bulan"
+  ],
+  [
    "POST",
    "/api/marketing/targets"
   ],
@@ -7121,6 +7129,14 @@
   [
    "POST",
    "/api/marketing/periods/lock"
+  ],
+  [
+   "GET",
+   "/api/marketing/settings/bulan"
+  ],
+  [
+   "PUT",
+   "/api/marketing/settings/bulan"
   ],
   [
    "POST",

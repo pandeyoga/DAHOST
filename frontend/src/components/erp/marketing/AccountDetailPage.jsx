@@ -41,7 +41,7 @@ const pct = (n) => n != null ? `${(n * 100).toFixed(1)}%` : '-';
 /** Tanggal WIB: awal bulan berjalan dan awal riwayat (60 hari, minimal awal bulan). */
 function rentangDetail() {
   const hariIni = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
-  // awal bulan Marketing berjalan (tanggal 26 bulan lalu — owner 11 Nov 2026), sama dengan periode target
+  // awal bulan Marketing berjalan (aturan dari setelan), sama dengan periode target
   const awalBulan = rentangBulanMarketing(bulanMarketingDari(hariIni)).dari;
   const d60 = new Date(`${hariIni}T00:00:00Z`);
   d60.setUTCDate(d60.getUTCDate() - 59);
