@@ -802,7 +802,8 @@ MODUL_SETARA: tuple[tuple[str, str], ...] = (
     # Dashboard Marketing) dipakai dua portal: Marketing (`mkt_targets`) dan Manajemen (`mgmt_marketing_cycle`).
     # Centang modul mana pun berlaku untuk layanan keduanya.
     (r"/api/marketing/cycle(/.*)?", "mkt_targets"),
-    (r"/api/marketing/(targets|budget)(/.*)?", "mgmt_marketing_cycle"),
+    # 7 Des 2026: + setelan bulan Marketing (tombol "Atur bulan Marketing" di layar yang sama).
+    (r"/api/marketing/(targets|budget|settings/bulan)(/.*)?", "mgmt_marketing_cycle"),
     # 30 Nov 2026: "Kembalikan dengan alasan" dipakai Accounting (Diajukan → Draf) dan pemilik (Dicek → Diajukan).
     (r"/api/rahaza/payroll-runs/[^/]+/return", "hr_payroll_final"),
 )
