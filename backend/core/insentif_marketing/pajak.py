@@ -11,7 +11,6 @@ lewat draf → bulan gaji berikutnya.
 from __future__ import annotations
 
 from datetime import date
-from typing import Optional
 
 PAYOUT = "marketing_incentive_payouts"
 MODE_KENA_GAJI = ("masuk_gaji", "potong_saat_cair")
