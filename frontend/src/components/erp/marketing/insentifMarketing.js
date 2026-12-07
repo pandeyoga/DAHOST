@@ -86,3 +86,18 @@ export function ringkasSkema(s) {
   if (k.per_pcs?.aktif) out.push(`${rupiah(k.per_pcs.rp_per_pcs)} per pcs`);
   return out.join(' · ');
 }
+
+/** Status penerima di tab Pencairan (sama dengan `core/insentif_marketing/pencairan.LABEL_STATUS`). */
+export const LABEL_STATUS_PENERIMA = {
+  siap: { label: 'Siap dicairkan', tone: 'success' },
+  di_bawah_minimum: { label: 'Di bawah minimum — dibawa', tone: 'muted' },
+  minus: { label: 'Minus — dibawa ke bulan berikutnya', tone: 'warning' },
+  ditahan: { label: 'Ditahan sampai dilepas', tone: 'warning' },
+  belum_jatuh_tempo: { label: 'Belum jatuh tempo', tone: 'muted' },
+};
+
+/** Penerima ini boleh dicairkan sekarang? (centang Pencairan diperiksa terpisah di layar) */
+export const bolehCair = (p) => p?.status === 'siap';
+
+/** Jumlah baris berstatus ditahan di satu batch. */
+export const jumlahDitahan = (batch) => (batch?.baris || []).filter((b) => b.status_cair === 'ditahan').length;

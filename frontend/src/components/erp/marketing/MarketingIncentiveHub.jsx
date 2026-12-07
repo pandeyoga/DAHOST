@@ -7,6 +7,8 @@
 import HubTabs from '../hubs/HubTabs';
 import InsentifPerhitungan from './InsentifPerhitungan';
 import InsentifSkema from './InsentifSkema';
+import InsentifPencairan from './InsentifPencairan';
+import InsentifPengaturan from './InsentifPengaturan';
 
 export const INSENTIF_HUB_ID = 'marketing-incentive';
 
@@ -20,6 +22,8 @@ export default function MarketingIncentiveHub(props) {
       tabs={[
         { key: 'perhitungan', label: 'Perhitungan', Component: InsentifPerhitungan },
         { key: 'skema', label: 'Skema', Component: InsentifSkema },
+        { key: 'pencairan', label: 'Pencairan', Component: InsentifPencairan },
+        { key: 'pengaturan', label: 'Pengaturan', Component: InsentifPengaturan },
       ]}
       {...props}
     />

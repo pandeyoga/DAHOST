@@ -4,7 +4,7 @@
  * koreksi bulan lalu) dibuka di bawah barisnya (RowDetail). Rumus di server (`core/insentif_marketing`).
  */
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Calculator, CheckCircle2, RefreshCw, Undo2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Calculator, CheckCircle2, RefreshCw, Undo2, Unlock } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import TabelData from '@/components/ui/tabel-data';
@@ -17,7 +17,7 @@ import { punyaCentang } from '@/lib/rbac';
 import { batalkanPersetujuan, useBolehBatal } from '@/lib/batalSetuju';
 import PageLayout from '../layout/PageLayout';
 import { EmptyState, Notice, StatTile } from '../moduleAtoms';
-import { LABEL_JENIS_BARIS, LABEL_STATUS_BATCH, ringkasPerPenerima, rupiah } from './insentifMarketing';
+import { LABEL_JENIS_BARIS, LABEL_STATUS_BATCH, jumlahDitahan, ringkasPerPenerima, rupiah } from './insentifMarketing';
 
 const pct = (v) => (v == null ? '—' : `${String(v).replace('.', ',')}%`);
 
@@ -106,6 +106,16 @@ export default function InsentifPerhitungan() {
     finally { setProses(false); }
   };
 
+  const lepas = async () => {
+    setProses(true);
+    try {
+      const r = await apiFetch(`/marketing/incentive/batch/${periode}/lepas`, { method: 'POST', body: { baris_ids: [] } });
+      toast.success(`${r.dilepas} baris dilepas — siap dicairkan Keuangan pada tanggal cair.`);
+      muat();
+    } catch (e) { toast.error(e.message); }
+    finally { setProses(false); }
+  };
+
   const status = batch?.status || 'belum';
   const penerima = ringkasPerPenerima(batch?.baris);
   const [y, m] = periode.split('-').map(Number);
@@ -158,6 +168,11 @@ export default function InsentifPerhitungan() {
           {bolehSetujui && status === 'draf' && (
             <Button onClick={setujui} disabled={proses} data-testid="insentif-setujui">
               <CheckCircle2 /> Setujui
+            </Button>
+          )}
+          {bolehSetujui && status === 'disetujui' && jumlahDitahan(batch) > 0 && (
+            <Button variant="outline" onClick={lepas} disabled={proses} data-testid="insentif-lepas">
+              <Unlock /> Lepas tahan ({jumlahDitahan(batch)})
             </Button>
           )}
           {bolehBatal && status === 'disetujui' && (
