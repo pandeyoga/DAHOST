@@ -42,6 +42,7 @@ REGISTRY: dict[str, str] = {
     "marketing_creator_weekly_reports": "marketing",
     "marketing_platform_withdrawals": "marketing",
     "marketing_settlement_import_maps": "marketing",
+    "marketing_settings": "marketing",             # 7 Des 2026: setelan bulan Marketing berversi (core.bulan_marketing)
     "marketing_sku_bridge": "marketing",
     "pdf_templates": "lain",
     "product_cost_snapshots": "produksi",
@@ -586,7 +587,7 @@ _KONFIGURASI = """
 ai_config approval_chains backup_config capacity_config company_profile company_settings counters
 dewi_counters dewi_mgmt_alert_config dewi_provider_config dewi_system_config doc_number_configs
 document_number_configs employee_expense_gl_mappings marketing_alert_settings
-marketing_budget_settings marketing_data_import_formats marketing_dynamic_pricing_settings
+marketing_budget_settings marketing_data_import_formats marketing_dynamic_pricing_settings marketing_settings
 marketing_integration_settings marketing_period_locks marketing_settlement_import_maps
 notif_category_config notif_rules notif_settings notif_user_prefs notification_categories
 notification_providers notification_settings payroll_automation_config pdf_document_settings

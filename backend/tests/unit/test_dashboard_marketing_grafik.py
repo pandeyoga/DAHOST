@@ -140,6 +140,7 @@ def test_tren_iklan_toko_di_luar_lingkup_kosong(db, monkeypatch):
 
 
 # ── 3. anggaran per kategori = jumlah tabel per toko (Siklus) ───────────────────────────────
+@pytest.mark.usefixtures("bulan_26_25")   # angka uji ini memakai bulan Marketing 26–25 (aturan sampai 7 Des 2026)
 def test_siklus_total_anggaran_per_kategori_sama_dengan_jumlah_toko(db):
     from core import marketing_cycle as C
     db.marketing_budgets.docs += [

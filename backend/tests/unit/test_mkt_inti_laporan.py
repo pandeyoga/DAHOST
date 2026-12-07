@@ -66,6 +66,7 @@ def test_m04_capaian_gabungan_murni():
     assert capaian_gabungan([{"t": 0, "a": 5}], lambda r: r["t"], lambda r: r["a"])["persen"] is None
 
 
+@pytest.mark.usefixtures("bulan_26_25")   # angka uji ini memakai bulan Marketing 26–25 (aturan sampai 7 Des 2026)
 def test_m04_m21_rapat_mingguan_prorata_bulan_bertarget_dan_retur_dari_rekap(db):
     from core import marketing_weekly_report as W
     # Bulan Marketing 26–25 (owner 11 Nov 2026): minggu 24–30 Agt memotong dua bulan —
@@ -95,6 +96,7 @@ def test_m04_rapat_mingguan_roas_gabungan_hanya_toko_beriklan(db):
 
 
 # ── M-05 anggaran mingguan · Q-1 diskon · Q-3 iklan dibagi rata ───────────────────────────────
+@pytest.mark.usefixtures("bulan_26_25")   # angka uji ini memakai bulan Marketing 26–25 (aturan sampai 7 Des 2026)
 def test_m05_q3_anggaran_mingguan_membaca_rentang_7_hari(db, monkeypatch):
     import routes.marketing_budget as mb
     patch_route(monkeypatch, mb, db)
