@@ -209,8 +209,10 @@ def normalisasi_skema(raw: dict) -> dict:
     if bt["dasar"] not in DASAR_TARGET:
         raise ValueError("Dasar bonus target harus omzet atau jumlah pesanan.")
     if bt["aktif"]:
-        if any(t["capaian_min_pct"] <= 0 or t["nominal"] < 0 for t in bt["tingkat"]):
-            raise ValueError("Tingkat bonus: capaian harus di atas 0% dan nominal tidak minus.")
+        if any(t["capaian_min_pct"] <= 0 for t in bt["tingkat"]):
+            raise ValueError("Tingkat bonus: capaian harus di atas 0%.")
+        if any(t["nominal"] <= 0 for t in bt["tingkat"]):
+            raise ValueError("Nominal tiap tingkat bonus harus di atas 0.")
         if not bt["tingkat"] and bt["nominal"] <= 0:
             raise ValueError("Isi nominal bonus target atau tingkat bonusnya.")
     if po["aktif"] and not 0 < po["persen"] <= 100:

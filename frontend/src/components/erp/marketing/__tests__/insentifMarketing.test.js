@@ -31,6 +31,13 @@ describe('periksa skema', () => {
     s.penerima.bagi[1].persen = 40;
     expect(periksaSkema(s)).toBeNull();
   });
+  it('tingkat bonus harus bernominal', () => {
+    const s = dasar();
+    s.komponen.bonus_target = { aktif: true, dasar: 'omzet', nominal: 0, tingkat: [{ capaian_min_pct: 100, nominal: '' }] };
+    expect(periksaSkema(s)).toBe('Nominal tiap tingkat bonus harus di atas 0.');
+    s.komponen.bonus_target.tingkat = [];
+    expect(periksaSkema(s)).toBe('Isi nominal bonus target atau tingkat bonusnya.');
+  });
   it('bawaan skema baru', () => {
     const s = skemaKosong('2027-01');
     expect(s.berlaku_mulai).toBe('2027-01');

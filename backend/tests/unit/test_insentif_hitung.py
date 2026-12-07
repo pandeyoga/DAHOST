@@ -148,6 +148,8 @@ def test_normalisasi_tingkat_diurutkan():
     {"nama": "B", "berlaku_mulai": "2026-12", "komponen": {"per_pcs": {"aktif": True, "rp_per_pcs": 1}}, "pph21": "x"},
     {"nama": "B", "berlaku_mulai": "12-2026", "komponen": {"per_pcs": {"aktif": True, "rp_per_pcs": 1}}},
     {"nama": "B", "berlaku_mulai": "2026-12", "komponen": {"per_pcs": {"aktif": True, "rp_per_pcs": 1}}, "periode_bulan": 13},
+    {"nama": "B", "berlaku_mulai": "2026-12", "komponen": {"bonus_target": {
+        "aktif": True, "tingkat": [{"capaian_min_pct": 100, "nominal": 0}]}}},          # tingkat Rp0 tidak bermakna
 ])
 def test_normalisasi_tolak(raw):
     with pytest.raises(ValueError):

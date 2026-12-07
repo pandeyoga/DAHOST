@@ -52,6 +52,15 @@ export function periksaSkema(s) {
   if (!(k.bonus_target?.aktif || k.persen_omzet?.aktif || k.per_pcs?.aktif)) {
     return 'Pilih paling sedikit satu dasar insentif: bonus target, persen omzet, atau per pcs.';
   }
+  if (k.bonus_target?.aktif) {
+    const t = k.bonus_target.tingkat || [];
+    if (t.some((x) => !(Number(x.nominal) > 0))) return 'Nominal tiap tingkat bonus harus di atas 0.';
+    if (!t.length && !(Number(k.bonus_target.nominal) > 0)) return 'Isi nominal bonus target atau tingkat bonusnya.';
+  }
+  if (k.persen_omzet?.aktif && !(Number(k.persen_omzet.persen) > 0 && Number(k.persen_omzet.persen) <= 100)) {
+    return 'Persen omzet harus di atas 0 dan paling besar 100.';
+  }
+  if (k.per_pcs?.aktif && !(Number(k.per_pcs.rp_per_pcs) > 0)) return 'Rp per pcs harus di atas 0.';
   if (s.penerima?.cara === 'bagi') {
     const jumlah = (s.penerima.bagi || []).reduce((t, b) => t + Number(b.persen || 0), 0);
     if (Math.abs(jumlah - 100) > 0.001) return 'Jumlah persen pembagian harus 100%.';
