@@ -790,7 +790,8 @@ _FAMILY_ROLES = {
     "liability": ("credit_ap", "debit_ap", "ap", "debit_grni", "credit_ap_clearing", "grni", "credit_tax_output",
                   "credit_salary_payable", "debit_salary_payable", "credit_tax_pph21", "credit_bpjs_payable",
                   "credit_bpjs_kes_payable", "credit_bpjs_tk_payable", "credit_advance_customer", "credit_accrued",
-                  "debit_accrued", "control_ap_supplier", "control_ap_cmt"),
+                  "debit_accrued", "control_ap_supplier", "control_ap_cmt",
+                  "credit_payable_staf", "credit_payable_kreator"),   # 7 Des 2026: hutang insentif Marketing
     "equity": ("credit_opening_equity", "credit_retained_earnings", "credit_retained_earnings_balancing"),
     "revenue": ("credit_revenue", "credit_revenue_maklon", "debit_sales_discount", "debit_revenue", "debit_returns",
                 "debit_denda_klien",
@@ -806,7 +807,8 @@ _FAMILY_ROLES = {
                 "debit_variance_loss", "debit_variance", "debit_depr_expense", "debit_bad_debt_expense",
                 "debit_bank_charges", "debit_service_fee", "debit_loss_on_disposal", "debit_scrap_expense",
                 "scrap_expense", "debit_ads_default", "debit_ads_shopee", "debit_ads_tiktok", "debit_ads_tokopedia",
-                "debit_other_expense", "debit_travel_expense", "credit_denda_cmt_maklon", "credit_denda_cmt_internal"),
+                "debit_other_expense", "debit_travel_expense", "credit_denda_cmt_maklon", "credit_denda_cmt_internal",
+                "debit_expense_staf", "debit_expense_kreator"),   # 7 Des 2026: beban insentif Marketing
 }
 ROLE_FAMILY = {r: fam for fam, roles in _FAMILY_ROLES.items() for r in roles}
 

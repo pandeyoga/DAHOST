@@ -21,9 +21,8 @@ from fastapi import HTTPException
 from core import bulan_marketing as _bulan
 from core import ukuran_penjualan as _ukuran
 from core.insentif_marketing import hitung as H
-from core.insentif_marketing.kunci import BATCH
+from core.insentif_marketing.kunci import BATCH, SKEMA
 
-SKEMA = "marketing_incentive_schemes"
 AKUN_TOKO = "marketing_platform_accounts"
 TARGET_TOKO = "marketing_account_targets"
 KREATOR = "marketing_kol_creators"

@@ -55,6 +55,8 @@ PEMERIKSAAN: tuple[tuple[str, str], ...] = (
     ("gaji", "Penggajian bulan ini final"),
     ("penyusutan", "Penyusutan & akrual"),
     ("antar_cv", "Saldo antar CV cocok"),
+    # 7 Des 2026: insentif Marketing dijurnal bertanggal akhir bulan — disetujui sebelum bulan ditutup.
+    ("insentif", "Insentif Marketing disetujui"),
 )
 
 HARI_SERAH, HARI_TUTUP = 1, 5          # tanggal di bulan berikutnya
@@ -287,8 +289,25 @@ def _antar_cv(f, ctx):
     return BELUM, f"Saldo antar CV belum cocok — {daftar}.", len(sel) or 1, [_t("Saldo antar CV", "fin-saldo-antar-cv")], None
 
 
+def _insentif(f, ctx):
+    if not f.get("berlaku"):
+        return KOSONG, f"Insentif Marketing dibukukan di {_CV_DA} — tidak berlaku untuk CV ini.", None, [], None
+    if not f.get("dipakai"):
+        return KOSONG, "Insentif Marketing belum dipakai — belum ada skema insentif.", None, [], None
+    tautan = [_t("Insentif & bonus", "marketing-incentive")]
+    st = f.get("status")
+    if st == "disetujui":
+        return OK, f"Insentif Marketing {ctx['bulan']} sudah disetujui dan dijurnal.", 0, [], None
+    if st == "draf":
+        return (BELUM, f"Insentif Marketing {ctx['bulan']} masih draf — menunggu persetujuan pemilik.", 1, tautan,
+                "Disetujui di Portal Marketing › Insentif & bonus.")
+    return (BELUM, f"Insentif Marketing {ctx['bulan']} belum dihitung.", 1, tautan,
+            "Dihitung di Portal Marketing › Insentif & bonus, lalu disetujui pemilik.")
+
+
 _PENILAI = {"jurnal": _jurnal, "draf": _draf, "bank": _bank, "marketplace": _marketplace, "opname": _opname,
-            "tagihan": _tagihan, "kasbon": _kasbon, "gaji": _gaji, "penyusutan": _penyusutan, "antar_cv": _antar_cv}
+            "tagihan": _tagihan, "kasbon": _kasbon, "gaji": _gaji, "penyusutan": _penyusutan, "antar_cv": _antar_cv,
+            "insentif": _insentif}
 
 
 def _nilai(kode: str, f: Optional[dict], ctx: dict) -> tuple:

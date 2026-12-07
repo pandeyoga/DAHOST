@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 BATCH = "marketing_incentive_batches"
+SKEMA = "marketing_incentive_schemes"
 STATUS_TERKUNCI = ("disetujui",)
 
 

@@ -144,6 +144,12 @@ ATURAN: Dict[str, Aturan] = {
 
 # ── PARAMETER YANG SENGAJA TIDAK DIJAGA TABEL (dengan alasan) ────────────────
 BEBAS: Dict[str, str] = {
+    # 7 Des 2026 — Insentif & bonus Marketing: skema & batch per bulan mencakup banyak toko sekaligus (bukan rekaman
+    # satu toko); aksesnya = centang modul sendiri "Insentif & Bonus Marketing" (nominal per orang, setara gaji).
+    f"{M}/incentive/skema/{{skema_id}}":
+        "Skema insentif berlaku untuk beberapa toko sekaligus — dijaga centang modul Insentif & Bonus Marketing.",
+    f"{M}/incentive/batch/{{periode}}":
+        "Batch insentif satu bulan memuat semua toko — dijaga centang modul Insentif & Bonus Marketing.",
     f"{M}/advanced-ai/ab-tests/{{exp_id}}":
         "Eksperimen A/B tidak tercatat per toko (hanya platform) — rekaman tanpa toko, lihat laporan.",
     f"{M}/advanced-ai/ab-tests/{{exp_id}}/variants/{{variant_id}}":
