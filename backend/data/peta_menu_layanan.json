@@ -6070,11 +6070,35 @@
   ],
   [
    "POST",
+   "/api/marketing/incentive/batch/x/lepas"
+  ],
+  [
+   "POST",
    "/api/marketing/incentive/batch/x/setujui"
   ],
   [
    "GET",
+   "/api/marketing/incentive/pencairan"
+  ],
+  [
+   "POST",
+   "/api/marketing/incentive/pencairan"
+  ],
+  [
+   "POST",
+   "/api/marketing/incentive/pencairan/x/batal"
+  ],
+  [
+   "GET",
    "/api/marketing/incentive/pilihan"
+  ],
+  [
+   "GET",
+   "/api/marketing/incentive/setelan-pencairan"
+  ],
+  [
+   "PUT",
+   "/api/marketing/incentive/setelan-pencairan"
   ],
   [
    "GET",
@@ -6099,6 +6123,10 @@
   [
    "PUT",
    "/api/marketing/incentive/skema/x"
+  ],
+  [
+   "GET",
+   "/api/rahaza/payment-cash-accounts"
   ]
  ],
  "marketing-integration-settings": [

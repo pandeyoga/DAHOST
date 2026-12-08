@@ -1,6 +1,9 @@
 // Insentif & bonus Marketing (keputusan pengguna 7 Des 2026) — pembantu layar: ringkasan per penerima, pemeriksaan
 // isian skema (pesan sama dengan server), kalimat ringkas skema.
-import { periksaSkema, ringkasPerPenerima, ringkasSkema, skemaKosong } from '../insentifMarketing';
+import {
+  LABEL_STATUS_PENERIMA, bolehCair, jumlahDitahan, periksaSkema, ringkasPerPenerima, ringkasSkema, skemaKosong,
+  teksPencairanSkema,
+} from '../insentifMarketing';
 
 describe('ringkasan per penerima', () => {
   it('menjumlah baris toko + koreksi per orang, terbesar dulu', () => {
@@ -54,5 +57,34 @@ describe('ringkas skema', () => {
     s.komponen.persen_omzet = { aktif: true, persen: 1, capaian_min_pct: 0 };
     s.komponen.per_pcs = { aktif: true, rp_per_pcs: 1000 };
     expect(ringkasSkema(s)).toBe('Bonus target bertingkat (100% → Rp1.000.000, 120% → Rp1.500.000) · 1% omzet setelah retur · Rp1.000 per pcs');
+  });
+});
+
+describe('pencairan', () => {
+  it('hanya penerima siap yang bisa dicairkan', () => {
+    expect(bolehCair({ status: 'siap', bruto: 1 })).toBe(true);
+    ['minus', 'di_bawah_minimum', 'ditahan', 'belum_jatuh_tempo'].forEach((st) => expect(bolehCair({ status: st })).toBe(false));
+    expect(bolehCair(null)).toBe(false);
+  });
+  it('label status penerima lengkap', () => {
+    expect(Object.keys(LABEL_STATUS_PENERIMA).sort()).toEqual(['belum_jatuh_tempo', 'di_bawah_minimum', 'ditahan', 'minus', 'siap']);
+    expect(LABEL_STATUS_PENERIMA.minus.label).toBe('Minus — dibawa ke bulan berikutnya');
+  });
+  it('jumlah baris ditahan di batch', () => {
+    expect(jumlahDitahan({ baris: [{ status_cair: 'ditahan' }, { status_cair: 'menunggu' }, { status_cair: 'ditahan' }] })).toBe(2);
+    expect(jumlahDitahan(null)).toBe(0);
+  });
+});
+
+describe('pencairan khusus skema', () => {
+  it('kosong = ikut setelan umum', () => {
+    expect(teksPencairanSkema({})).toBe('');
+    expect(teksPencairanSkema({ tanggal_cair: null, minimum: null, tahan_sampai_dilepas: null })).toBe('');
+  });
+  it('kalimat setelan yang terisi', () => {
+    expect(teksPencairanSkema({ tanggal_cair: 10, minimum: 500000, tahan_sampai_dilepas: true }))
+      .toBe('Cair tanggal 10 · minimum Rp500.000 · ditahan sampai dilepas');
+    expect(teksPencairanSkema({ frekuensi: 'tiap_n_bulan', n_bulan: 3, tahan_sampai_dilepas: false }))
+      .toBe('Tiap 3 bulan · tidak ditahan');
   });
 });

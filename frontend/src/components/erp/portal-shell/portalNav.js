@@ -537,6 +537,8 @@ export const PORTAL_NAV = {
             items: [
               { id: 'fin-expenses',         label: 'Pengeluaran & Klaim', icon: Receipt },
               { id: 'fin-kasbon',           label: 'Kasbon & Uang Muka',  icon: HandCoins },
+              // 7 Des 2026: insentif Marketing dicairkan Keuangan (layar yang sama dengan Portal Marketing)
+              { id: 'marketing-incentive',  label: 'Insentif Marketing',  icon: Award },
               { id: 'fin-settlement-queue', label: 'Perjalanan Dinas',    icon: Plane },
             ],
           },
@@ -799,7 +801,7 @@ export const PORTAL_NAV = {
         items: [
           { id: 'marketing-targets',     label: 'Target & Anggaran', icon: Target },
           // 7 Des 2026: insentif & bonus penjualan Marketing (staf + kreator), centang modul sendiri.
-          { id: 'marketing-incentive',   label: 'Insentif & Bonus',  icon: Award },
+          { id: 'marketing-incentive',   label: 'Insentif Marketing', icon: Award },
         ],
       },
       {

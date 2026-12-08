@@ -576,6 +576,33 @@ async def _tax_history(db, emp_id: str, year: str, run_id: str | None) -> list:
     return [s for s in slips if s["run_id"] in live]
 
 
+async def angka_pajak_tahun(db, emp_id: str, year: str, run_id: str | None) -> list:
+    """Angka pajak tahun itu dari slip run LAIN + insentif Marketing yang sudah cair (7 Des 2026: insentif dibayar
+    terpisah dari gaji, PPh 21-nya ikut perhitungan gaji bulan pajaknya — `core.insentif_marketing.pajak`)."""
+    figs = [_slip_tax_figures(s) for s in await _tax_history(db, emp_id, year, run_id)]
+    try:
+        from core.insentif_marketing.pajak import figs_insentif
+        figs += await figs_insentif(db, emp_id, year)
+    except Exception:  # noqa: BLE001 — insentif tidak boleh menggagalkan hitung gaji
+        log.exception("angka pajak insentif Marketing gagal dibaca")
+    return figs
+
+
+def insentif_bulan_pajak(figs: list, tax_month: str) -> int:
+    """Insentif Marketing yang cair (dan masuk dasar PPh 21) pada bulan pajak ini."""
+    return int(round(sum(float(f.get("taxable") or 0) for f in figs or []
+                         if f.get("sumber") == "insentif_marketing" and f.get("tax_month") == tax_month)))
+
+
+def label_pph21_insentif(label: str, figs: list, tax_month: str) -> str:
+    """Baris PPh 21 slip menyebut insentif yang dibayar terpisah (spek §5: menambah dasar PPh, bukan gaji bersih)."""
+    n = insentif_bulan_pajak(figs, tax_month)
+    if not n:
+        return label
+    rp = f"{n:,}".replace(",", ".")
+    return f"{label} · termasuk insentif Marketing dibayar terpisah Rp{rp}"
+
+
 def _slip_tax_figures(s: dict) -> dict:
     """Angka pajak satu slip lama/baru (slip sebelum Tahap 2 tidak punya `tax`)."""
     tax = s.get("tax") or {}
@@ -673,12 +700,12 @@ async def recompute_slip_pph21(db, slip: dict, emp: dict | None, *, run_id: str 
         return slip
     pt = _to_date(period_to)
     taxable = slip_taxable({**slip, "deductions": lines}, pph_cfg)
-    hist = await _tax_history(db, slip.get("employee_id"), period_to[:4], run_id)
-    figs = [_slip_tax_figures(s) for s in hist]
+    figs = await angka_pajak_tahun(db, slip.get("employee_id"), period_to[:4], run_id)
     jht_jp = sum(float(d.get("amount") or 0) for d in lines if (d.get("type") or "") in ("bpjs_jht", "bpjs_jp"))
     _, end = rules.employment_window(emp)
     res = pph21_line(pph_cfg=pph_cfg, figs=figs, tax_month=tax.get("tax_month") or period_to[:7], taxable=taxable,
                      jht_jp_this=jht_jp, emp=emp, scheme=slip.get("pay_scheme") or "monthly", pt=pt, end=end)
+    res["label"] = label_pph21_insentif(res["label"], figs, tax.get("tax_month") or period_to[:7])
     pos = next((i for i, d in enumerate(lines) if (d.get("type") or "") == "pph21"), None)
     lines = [d for d in lines if (d.get("type") or "") != "pph21"]
     if res["amount"] > 0:
@@ -1297,8 +1324,7 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
         from routes.rahaza_payroll_tax import apply_jp_ceiling_schedule
         bpjs_cfg = apply_jp_ceiling_schedule(await get_bpjs_settings(db), pt)   # M4: plafon JP per tanggal
         pph_cfg = await get_pph21_settings(db)
-        hist = await _tax_history(db, emp_id, period_to[:4], run_id)
-        figs = [_slip_tax_figures(s) for s in hist]
+        figs = await angka_pajak_tahun(db, emp_id, period_to[:4], run_id)
         month_prior = [f for f in figs if f["tax_month"] == tax_info["tax_month"]]
         pm = {k: sum(f[k] for f in month_prior) for k in ("taxable", "bpjs_base", "pph21", "kes", "jht", "jp")}
         pm_er = {k: sum(f["er"][k] for f in month_prior) for k in ("kes", "jht", "jp", "jkk", "jkm")}
@@ -1344,6 +1370,7 @@ async def _compute_payslip_for_employee(db, profile: dict, period_from: str,
             res = pph21_line(pph_cfg=pph_cfg, figs=figs, tax_month=tax_info["tax_month"], taxable=taxable,
                              jht_jp_this=cur["jht_emp"] + cur["jp_emp"], emp=emp, scheme=scheme, pt=pt,
                              end=ctx["end"])
+            res["label"] = label_pph21_insentif(res["label"], figs, tax_info["tax_month"])
             warnings.extend(res["warnings"])
             pph = res["amount"]
             if pph > 0:
@@ -1494,6 +1521,8 @@ LABEL_PERINGATAN = {
     "not_employed": "Tanggal masuk/keluar di luar periode", "attendance_missing": "Absensi belum lengkap",
     "overtime_no_attendance": "Lembur tanpa catatan absen", "overtime_limit": "Lembur melebihi batas PP 35/2021",
     "overtime_rate_zero": "Lembur tanpa tarif", "recalc_skipped": "Slip tidak ikut dihitung ulang",
+    # 7 Des 2026: insentif Marketing cair sesudah run dihitung (core.insentif_marketing.pencairan)
+    "insentif_baru": "Insentif Marketing cair sesudah gaji dihitung — hitung ulang",
 }
 
 

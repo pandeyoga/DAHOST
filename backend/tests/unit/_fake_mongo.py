@@ -128,6 +128,9 @@ def _positional(doc, q, key):
     if not isinstance(arr, list):
         return key
     conds = {k[len(head) + 1:]: v for k, v in (q or {}).items() if k.startswith(head + ".")}
+    em = (q or {}).get(head)
+    if isinstance(em, dict) and isinstance(em.get("$elemMatch"), dict):   # 7 Des 2026: `arr: {$elemMatch: …}` + `arr.$.f`
+        conds = {**conds, **em["$elemMatch"]}
     for i, el in enumerate(arr):
         if isinstance(el, dict) and match(el, conds):
             return f"{head}.{i}{tail}"
@@ -138,7 +141,10 @@ def _unset_path(doc, dotted):
     parts = dotted.split(".")
     cur = doc
     for p in parts[:-1]:
-        cur = cur.get(p) if isinstance(cur, dict) else None
+        if isinstance(cur, list) and p.isdigit():          # 7 Des 2026: indeks larik (hasil operator posisi)
+            cur = cur[int(p)] if int(p) < len(cur) else None
+        else:
+            cur = cur.get(p) if isinstance(cur, dict) else None
         if cur is None:
             return
     if isinstance(cur, dict):
@@ -219,12 +225,15 @@ class FakeCollection:
         if inserted:
             for k, v in (upd.get("$setOnInsert") or {}).items():
                 _set_path(d, k, copy.deepcopy(v))
+        # Seperti Mongo: posisi `arr.$` ditentukan SEKALI dari dokumen sebelum diubah (7 Des 2026) — bukan sesudah field
+        # pertama di-$set (yang bisa membuat elemen tidak lagi cocok dengan kueri).
+        posisi = {k: _positional(d, q, k) for op in ("$set", "$unset", "$inc") for k in (upd.get(op) or {})}
         for k, v in (upd.get("$set") or {}).items():
-            _set_path(d, _positional(d, q, k), copy.deepcopy(v))   # `arr.$.f` = elemen pertama yang cocok kueri
+            _set_path(d, posisi[k], copy.deepcopy(v))   # `arr.$.f` = elemen pertama yang cocok kueri
         for k in (upd.get("$unset") or {}):
-            _unset_path(d, k)
+            _unset_path(d, posisi[k])
         for k, v in (upd.get("$inc") or {}).items():
-            k = _positional(d, q, k)
+            k = posisi[k]
             _set_path(d, k, (_get(d, k) if _get(d, k) is not _MISSING else 0) + v)
         for op, better in (("$max", lambda cur, v: v > cur), ("$min", lambda cur, v: v < cur)):
             for k, v in (upd.get(op) or {}).items():

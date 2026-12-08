@@ -21,7 +21,7 @@ import { addMonthsYM, bulanMarketingWIB, namaBulanPanjang } from '@/lib/waktu';
 import { punyaCentang } from '@/lib/rbac';
 import PageLayout from '../layout/PageLayout';
 import { EmptyState, StatusBadge } from '../moduleAtoms';
-import { LABEL_PPH, periksaSkema, ringkasSkema, skemaKosong } from './insentifMarketing';
+import { LABEL_PPH, periksaSkema, ringkasSkema, skemaKosong, teksPencairanSkema } from './insentifMarketing';
 
 const salin = (o) => JSON.parse(JSON.stringify(o));
 
@@ -197,6 +197,45 @@ function FormSkema({ awal, pilihan, onClose, onSaved }) {
           <Switch checked={!!s.aktif} onCheckedChange={(v) => ubah((y) => { y.aktif = v; })} aria-label="Skema aktif" />
         </Isian>
       </div>
+      <div className="space-y-3 border-t pt-4" data-testid="skema-pencairan">
+        <span className="block text-sm font-medium">Pencairan khusus skema ini</span>
+        <span className="block text-xs text-muted-foreground">Kosongkan / "Ikut setelan umum" = memakai tab Pengaturan.</span>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Isian label="Tanggal cair">
+            <SmartNativeSelect value={s.pencairan?.tanggal_cair == null ? '' : String(s.pencairan.tanggal_cair)} searchable={false}
+              onChange={(e) => ubah((y) => { y.pencairan = { ...(y.pencairan || {}), tanggal_cair: e.target.value ? Number(e.target.value) : null }; })}>
+              <option value="">Ikut setelan umum</option>
+              {Array.from({ length: 28 }, (_, i) => i + 1).map((t) => <option key={t} value={String(t)}>{t}</option>)}
+            </SmartNativeSelect>
+          </Isian>
+          <Isian label="Frekuensi">
+            <SmartNativeSelect value={s.pencairan?.frekuensi || ''} searchable={false}
+              onChange={(e) => ubah((y) => { y.pencairan = { ...(y.pencairan || {}), frekuensi: e.target.value || null }; })}>
+              <option value="">Ikut setelan umum</option>
+              <option value="bulanan">Tiap bulan</option>
+              <option value="tiap_n_bulan">Tiap beberapa bulan</option>
+            </SmartNativeSelect>
+          </Isian>
+          {s.pencairan?.frekuensi === 'tiap_n_bulan' && (
+            <Isian label="Tiap berapa bulan" petunjuk="Dimulai Januari.">
+              <Input type="number" min={2} max={12} value={s.pencairan?.n_bulan ?? ''}
+                onChange={(e) => ubah((y) => { y.pencairan = { ...(y.pencairan || {}), n_bulan: e.target.value ? Number(e.target.value) : null }; })} />
+            </Isian>
+          )}
+          <Isian label="Minimum per penerima (Rp)" petunjuk="Kosong = ikut setelan umum.">
+            <MoneyInput value={s.pencairan?.minimum ?? ''}
+              onChange={(e) => ubah((y) => { y.pencairan = { ...(y.pencairan || {}), minimum: e.target.value === '' ? null : e.target.value }; })} />
+          </Isian>
+          <Isian label="Tahan sampai dilepas">
+            <SmartNativeSelect value={s.pencairan?.tahan_sampai_dilepas == null ? '' : s.pencairan.tahan_sampai_dilepas ? 'ya' : 'tidak'} searchable={false}
+              onChange={(e) => ubah((y) => { y.pencairan = { ...(y.pencairan || {}), tahan_sampai_dilepas: e.target.value === '' ? null : e.target.value === 'ya' }; })}>
+              <option value="">Ikut setelan umum</option>
+              <option value="ya">Ya, tahan</option>
+              <option value="tidak">Tidak</option>
+            </SmartNativeSelect>
+          </Isian>
+        </div>
+      </div>
       {galat && <p className="text-sm text-[hsl(var(--warning-text))]" data-testid="skema-galat">{galat}</p>}
     </FormPopup>
   );
@@ -262,6 +301,7 @@ export default function InsentifSkema() {
             ? s.penerima.bagi.map((b) => `${namaStaf(b.user_id)} ${b.persen}%`).join(', ') : 'PIC toko') },
           { kunci: 'berlaku', label: 'Berlaku', isi: (s) => `${namaBulanPanjang(s.berlaku_mulai)}${s.berlaku_sampai ? ` – ${namaBulanPanjang(s.berlaku_sampai)}` : ' dst.'}${s.periode_bulan > 1 ? ` · tiap ${s.periode_bulan} bulan` : ''}` },
           { kunci: 'pph21', label: 'PPh 21', isi: (s) => LABEL_PPH[s.pph21] || s.pph21 },
+          { kunci: 'pencairan', label: 'Pencairan', isi: (s) => teksPencairanSkema(s.pencairan) || 'Ikut setelan umum' },
           { kunci: 'aktif', label: 'Status', isi: (s) => <StatusBadge tone={s.aktif ? 'success' : 'muted'} label={s.aktif ? 'Aktif' : 'Nonaktif'} /> },
           ...(bolehHapus ? [{ kunci: 'aksi', label: '', hp: 'aksi', rata: 'kanan', isi: (s) => (
             <Button variant="ghost" size="icon" aria-label="Hapus skema" title="Hapus skema" onClick={(e) => { e.stopPropagation(); hapus(s); }}>

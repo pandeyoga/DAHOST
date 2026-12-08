@@ -21,10 +21,14 @@ async def _hambatan(db, doc: dict) -> list:
 
 
 async def _balikkan(db, doc: dict, user: dict, alasan: str) -> dict:
+    from fastapi import HTTPException
     from core.insentif_marketing import jurnal as J
+    from core.insentif_marketing.pencairan import _ubah_baris
     hasil = await J.batal_akrual(db, doc, user, alasan)
-    baris = [{k: v for k, v in r.items() if k != "status_cair"} for r in doc.get("baris") or []]
-    await db[BATCH].update_one({"id": doc["id"]}, {"$set": {"baris": baris}})
+    if not (hasil or {}).get("ok", True):     # tinjauan akhir: jangan kembali ke draf bila jurnal masih tercatat
+        raise HTTPException(409, f"Jurnal insentif tidak bisa dibatalkan: {hasil.get('error')}")
+    for r in doc.get("baris") or []:          # per baris (atomik) — baris yang terlanjur cair tidak disentuh
+        await _ubah_baris(db, doc["id"], r.get("id"), ("menunggu", "ditahan"), None)
     return {"jurnal": hasil}
 
 

@@ -86,3 +86,31 @@ export function ringkasSkema(s) {
   if (k.per_pcs?.aktif) out.push(`${rupiah(k.per_pcs.rp_per_pcs)} per pcs`);
   return out.join(' · ');
 }
+
+/** Status penerima di tab Pencairan (sama dengan `core/insentif_marketing/pencairan.LABEL_STATUS`). */
+export const LABEL_STATUS_PENERIMA = {
+  siap: { label: 'Siap dicairkan', tone: 'success' },
+  di_bawah_minimum: { label: 'Di bawah minimum — dibawa', tone: 'muted' },
+  minus: { label: 'Minus — dibawa ke bulan berikutnya', tone: 'warning' },
+  ditahan: { label: 'Ditahan sampai dilepas', tone: 'warning' },
+  belum_jatuh_tempo: { label: 'Belum jatuh tempo', tone: 'muted' },
+};
+
+/** Penerima ini boleh dicairkan sekarang? (centang Pencairan diperiksa terpisah di layar) */
+export const bolehCair = (p) => p?.status === 'siap';
+
+/** Jumlah baris berstatus ditahan di satu batch. */
+export const jumlahDitahan = (batch) => (batch?.baris || []).filter((b) => b.status_cair === 'ditahan').length;
+
+/** Setelan pencairan khusus satu skema (nilai kosong = ikut setelan umum) → kalimat ringkas, '' bila ikut umum. */
+export function teksPencairanSkema(p) {
+  const x = p || {};
+  const out = [];
+  if (x.tanggal_cair != null && x.tanggal_cair !== '') out.push(`Cair tanggal ${x.tanggal_cair}`);
+  if (x.frekuensi === 'tiap_n_bulan' && x.n_bulan) out.push(`Tiap ${x.n_bulan} bulan`);
+  else if (x.frekuensi === 'bulanan') out.push('Tiap bulan');
+  if (x.minimum != null && x.minimum !== '') out.push(`minimum ${rupiah(x.minimum)}`);
+  if (x.tahan_sampai_dilepas === true) out.push('ditahan sampai dilepas');
+  else if (x.tahan_sampai_dilepas === false) out.push('tidak ditahan');
+  return out.join(' · ');
+}

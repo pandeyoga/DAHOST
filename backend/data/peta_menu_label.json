@@ -572,8 +572,9 @@
   ]
  },
  "marketing-incentive": {
-  "label": "Insentif & Bonus",
+  "label": "Insentif Marketing",
   "portal": [
+   "finance",
    "toko"
   ]
  },

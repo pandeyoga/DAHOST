@@ -149,3 +149,19 @@ def test_peringatan_pic_kosong_dan_belum_terhubung(db):   # Review Focus 5
     teks = " ".join(b["peringatan"])
     assert "Staf C" in teks and "Toko Tiga" in teks
     assert {r["toko_id"] for r in b["baris"]} == {"A1", "A2"}
+
+
+def test_koreksi_tidak_ganda_bila_bulan_sebelumnya_masih_draf(db):
+    """Tinjauan akhir: Feb masih draf memuat koreksi Jan; Mar dihitung → koreksi Jan tidak ditambah lagi."""
+    run(B.hitung_draf(db, "2026-11", USER, hari_ini=date(2026, 12, 7)))
+    db[B.BATCH].docs[0]["status"] = "disetujui"
+    db.marketing_sales_data.docs.append(_daily("A1", "2026-11-20", 0.0, returned=10_000_000))
+    run(B.hitung_draf(db, "2026-12", USER, hari_ini=date(2027, 1, 5)))       # draf, memuat koreksi Nov
+    b = run(B.hitung_draf(db, "2027-01", USER, hari_ini=date(2027, 2, 5)))
+    assert [r for r in b["baris"] if r["jenis"] == "koreksi"] == []
+
+
+def test_versi_hitung_berganti_tiap_hitung(db):
+    a = run(B.hitung_draf(db, "2026-11", USER, hari_ini=date(2026, 12, 7)))["versi_hitung"]
+    b = run(B.hitung_draf(db, "2026-11", USER, hari_ini=date(2026, 12, 7)))["versi_hitung"]
+    assert a and b and a != b

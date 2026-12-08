@@ -555,6 +555,10 @@ ENDPOINT_RULES: list[tuple[str, str, str, str]] = [
     # 7 Des 2026: insentif Marketing — hitung draf = Tambah, setujui batch = Setujui.
     ("POST", r"/api/marketing/incentive/batch/[^/]+/hitung", "mkt_incentive", "create"),
     ("POST", r"/api/marketing/incentive/batch/[^/]+/setujui", "mkt_incentive", "approve"),
+    ("POST", r"/api/marketing/incentive/batch/[^/]+/lepas", "mkt_incentive", "approve"),
+    # Mencairkan insentif = uang keluar → Pembayaran & Pencairan Uang (hanya Keuangan yang membayar, PR #122).
+    ("POST", r"/api/marketing/incentive/pencairan", "fin_pencairan", "approve"),
+    ("POST", r"/api/marketing/incentive/pencairan/[^/]+/batal", "fin_pencairan", "approve"),
     # Uang keluar → Keuangan › Pembayaran & Pencairan Uang (K25).
     ("PATCH", r"/api/dewi/kasbon/requests/[^/]+/disburse", "fin_pencairan", "approve"),
     ("POST", r"/api/hr/expenses/claims/[^/]+/disburse", "fin_pencairan", "approve"),
@@ -621,6 +625,8 @@ ALSO_PORTALS = {
     "wh_sku_bridge": ["toko"], "acc_requests": ["rnd"], "fin_hpp": ["production"], "mkt_changelog": ["management"],
     "rnd_dashboard": ["management"], "hr_expense": ["finance"], "fin_kasbon": ["hr"], "prod_analytics": ["hr"],
     "fin_exec_report": ["management"],
+    # 7 Des 2026: Keuangan mencairkan insentif Marketing dari layar yang sama (Insentif · Lihat + Pencairan · Setujui).
+    "mkt_incentive": ["finance"],
     # 2026-11-09 (audit HR Tahap D): Asisten AI juga dibuka di Portal SDM (ruang `sdm`, tab AI SDM).
     "mgmt_asisten_ai": ["hr"],
     "prod_master_product": ["rnd"], "rnd_master_product": ["production", "finance"],
