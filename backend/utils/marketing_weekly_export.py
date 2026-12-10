@@ -53,8 +53,9 @@ def _delta_text(d: Dict[str, Any]) -> str:
 
 
 def filename(fmt: str, report: dict) -> str:
-    wk = (report.get("periode") or {}).get("minggu", "minggu")
-    return f"laporan-rapat-mingguan-{wk}.{fmt}"
+    p = report.get("periode") or {}
+    wk = p.get("mulai") or p.get("minggu") or "minggu"     # 10 Des 2026: periode bebas → nama berkas = tanggal mulai
+    return f"laporan-rapat-mingguan-{str(wk).replace(' ', '-')}.{fmt}"
 
 
 # ══════════════════════════════════════════════════════════════════════════════

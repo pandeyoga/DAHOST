@@ -33,10 +33,10 @@ def test_hari_berlalu():
 
 
 def test_siklus_dan_anggaran_bulanan_pakai_26_25():
-    from routes.marketing_budget import awal_periode_berjalan, period_bounds
+    from routes.marketing_budget import period_bounds
     assert C.period_range("2026-11") == ("2026-10-26", "2026-11-25")
     assert period_bounds("2026-11") == ("2026-10-26", "2026-11-25")
-    assert awal_periode_berjalan("2026-11-26", "monthly") == "2026-12"
+    assert B.periode_dari("2026-11-26") == "2026-12"           # bulan berjalan anggaran bulanan (read_period_settings)
     p = C.month_progress("2026-11", datetime(2026, 11, 11, 5, tzinfo=timezone.utc))
     assert (p["days_total"], p["days_elapsed"], p["month_state"]) == (31, 17, "running")
     assert (p["date_from"], p["date_to"]) == ("2026-10-26", "2026-11-25")

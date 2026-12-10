@@ -628,7 +628,7 @@ def test_rencana_anggaran_siapkan_jalankan_batalkan(env):
     assert not ctx.tulis
     assert {"label": "Shopee Uji Satu · Iklan", "sebelum": "Rp 3.000.000", "sesudah": "Rp 5.000.000"} in r["perubahan"]
     assert {"label": "Shopee Uji Satu · Total", "sebelum": "Rp 3.500.000", "sesudah": "Rp 7.500.000"} in r["perubahan"]
-    assert any("periode 7 hari" in p for p in r["peringatan"])             # layar bawaan mingguan
+    assert any("periode per minggu" in p for p in r["peringatan"])         # layar bawaan mingguan
     hasil = run(TP.RencanaAnggaranMarketing.jalankan(ctx, args, r))
     doc = db.marketing_budgets.docs[0]
     assert doc["budget_by_category"] == {"ads": 5e6, "kol": 2e6, "komisi": 0.0, "livehost": 0.0, "sample": 5e5,

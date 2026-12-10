@@ -460,6 +460,7 @@ const LiveHostModule = lazyRetry(() => import('./marketing/LiveHostModule'));
 // Session 28 — Marketing PIC Reports & Targets
 const AccountTargetsModule = lazyRetry(() => import('./marketing/AccountTargetsModule'));
 const MarketingIncentiveHub = lazyRetry(() => import('./marketing/MarketingIncentiveHub'));   // 7 Des 2026
+const PeriodeMarketingModule = lazyRetry(() => import('./marketing/PeriodeMarketingModule'));   // 10 Des 2026
 // F6.5 (sesi #9) — jejak perubahan marketing (layar "siapa mengubah apa").
 const MarketingChangeLogModule = lazyRetry(() => import('./marketing/MarketingChangeLogModule'));
 const DailyReportModule    = lazyRetry(() => import('./marketing/DailyReportModule'));
@@ -1249,6 +1250,7 @@ export const MODULE_REGISTRY = {
   'marketing-livehost':  makeRedirect('marketing-live-hub', 'livehost'),  // T3.6 → hub
   'marketing-targets':   AccountTargetsModule,    // Session 28 — Monthly Target per Akun
   'marketing-incentive': MarketingIncentiveHub,   // 7 Des 2026 — Insentif & bonus Marketing (skema, hitung, setujui)
+  'marketing-periode':   PeriodeMarketingModule,  // 10 Des 2026 — periode anggaran per bulan (tanggal bebas, semua toko)
   // F5 — layar SIKLUS (target → anggaran → omzet) dipakai DUA portal dengan
   // KOMPONEN YANG SAMA lewat prop `scope`. Menyalin komponennya akan melahirkan
   // dua layar yang bisa menampilkan angka berbeda untuk bulan yang sama.

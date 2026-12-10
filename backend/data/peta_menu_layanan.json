@@ -6485,6 +6485,20 @@
    "/api/marketing/orders/x/status"
   ]
  ],
+ "marketing-periode": [
+  [
+   "GET",
+   "/api/marketing/settings/periode"
+  ],
+  [
+   "PUT",
+   "/api/marketing/settings/periode"
+  ],
+  [
+   "GET",
+   "/api/marketing/settings/periode/sekitar"
+  ]
+ ],
  "marketing-product-launches": [
   [
    "GET",
@@ -6863,6 +6877,10 @@
    "/api/marketing/settings/bulan"
   ],
   [
+   "GET",
+   "/api/marketing/settings/periode"
+  ],
+  [
    "POST",
    "/api/marketing/targets"
   ],
@@ -7207,6 +7225,10 @@
   [
    "PUT",
    "/api/marketing/settings/bulan"
+  ],
+  [
+   "GET",
+   "/api/marketing/settings/periode"
   ],
   [
    "POST",
@@ -10169,6 +10191,14 @@
   [
    "GET",
    "/api/marketing/reviews"
+  ],
+  [
+   "GET",
+   "/api/marketing/settings/periode"
+  ],
+  [
+   "GET",
+   "/api/marketing/settings/periode/sekitar"
   ],
   [
    "GET",

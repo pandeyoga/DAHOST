@@ -608,6 +608,12 @@
    "toko"
   ]
  },
+ "marketing-periode": {
+  "label": "Periode Marketing",
+  "portal": [
+   "toko"
+  ]
+ },
  "marketing-product-launches": {
   "label": "Peluncuran Produk",
   "portal": [

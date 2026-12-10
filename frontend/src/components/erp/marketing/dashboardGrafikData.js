@@ -54,12 +54,13 @@ export const labelMinggu = (senin) => {
 /**
  * Jenis periode yang dipilih di layar.
  *   • 'bulan'   = tepat satu bulan Marketing (tanggal mulai dari setelan), atau awal bulan Marketing s/d hari ini;
- *   • 'minggu'  = tepat Senin–Minggu, atau Senin s/d hari ini;
+ *   • 'minggu'  = tepat satu periode anggaran Marketing (`sekitar`: periode hari ini, sebelum, sesudah — diatur di
+ *                 Periode Marketing), atau awalnya s/d hari ini; tanpa `sekitar` (belum termuat): Senin–Minggu;
  *   • 'rentang' = lainnya (hari ini, 7/30/90 hari, pilih tanggal).
  * `bulan` selalu = bulan Marketing tempat tanggal akhir berada — dipakai angka RESMI bulanan (target, anggaran
  * bulanan, KOL), sama dengan kartu siklus yang sudah ada.
  */
-export function klasifikasiPeriode(value, today) {
+export function klasifikasiPeriode(value, today, sekitar = null) {
   const { date_from: dari, date_to: sampai } = value || {};
   const bulan = bulanMarketingDari(sampai);
   if (!dari || !sampai) return { jenis: 'rentang', bulan, minggu: null };
@@ -67,6 +68,11 @@ export function klasifikasiPeriode(value, today) {
   const r = rentangBulanMarketing(bulan);
   if (dari === r.dari && (sampai === r.sampai || (sampai === today && dalam(today, r.dari, r.sampai)))) {
     return { jenis: 'bulan', bulan, minggu: null };
+  }
+  if (sekitar?.ini) {
+    const p = [sekitar.ini, sekitar.sebelum, sekitar.sesudah].find((x) => x && x.dari === dari
+      && (sampai === x.sampai || (sampai === today && dalam(today, x.dari, x.sampai))));
+    return p ? { jenis: 'minggu', bulan, minggu: p.dari, label: p.label } : { jenis: 'rentang', bulan, minggu: null };
   }
   const senin = seninDari(dari);
   const minggu = addDaysISO(senin, 6);

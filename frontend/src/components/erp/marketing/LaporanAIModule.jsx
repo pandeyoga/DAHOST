@@ -39,7 +39,19 @@ const persen = (v) => (v == null ? '—' : `${String(v).replace('.', ',')}%`);
 
 export default function LaporanAIModule() {
   const [jenis, setJenis] = useState('mingguan');
-  const pilihan = useMemo(() => (jenis === 'bulanan' ? pilihanBulan() : pilihanPekan()), [jenis]);
+  // 10 Des 2026 (pemilik): laporan mingguan = periode Marketing yang sudah selesai (Marketing › Periode Marketing);
+  // server gagal → cadangan pekan Senin–Minggu.
+  const [pekanServer, setPekanServer] = useState(null);
+  useEffect(() => {
+    panggil('/api/marketing/settings/periode/selesai?n=8')
+      .then((d) => setPekanServer((d.periode || []).map((x) => ({ dari: x.dari, sampai: x.sampai, label: x.label }))))
+      .catch(() => setPekanServer([]));
+  }, []);
+  const pilihan = useMemo(() => {
+    if (jenis === 'bulanan') return pilihanBulan();
+    if (pekanServer === null) return [];
+    return pekanServer.length ? pekanServer : pilihanPekan();
+  }, [jenis, pekanServer]);
   const [idx, setIdx] = useState(0);
   const [toko, setToko] = useState('');
   const [daftarToko, setDaftarToko] = useState([]);
@@ -54,6 +66,7 @@ export default function LaporanAIModule() {
   }, []);
 
   const muat = useCallback(async () => {
+    if (!p) return;
     setMemuat(true); setGalat('');
     try {
       const q = new URLSearchParams({ jenis, dari: p.dari, sampai: p.sampai, simpan: 'false' });
@@ -64,6 +77,7 @@ export default function LaporanAIModule() {
   useEffect(() => { muat(); }, [muat]);
 
   const susun = async () => {
+    if (!p) return;
     setMenyusun(true);
     try {
       const d = await panggil('/api/marketing/laporan-ai/susun', { method: 'POST',

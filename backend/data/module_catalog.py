@@ -453,6 +453,10 @@ MODULES: list[dict] = [
     # kotak centang sendiri (MODUL_TANPA_IKUT_OTOMATIS). Mencairkan = Pembayaran & Pencairan Uang (Keuangan).
     _m("toko", "mkt_incentive", "Insentif & Bonus Marketing", ["marketing-incentive"], ["/api/marketing/incentive"],
        ("view", "create", "edit", "delete", "approve", "export"), {"view": ["toko.view"]}),
+    # 10 Des 2026 (keputusan pemilik): periode anggaran Marketing — tanggal bebas per bulan, "diatur oleh yang diberikan
+    # akses untuk semua toko". Membaca periode terbuka untuk semua (SELF_SERVICE); mengubah = centang ini.
+    _m("toko", "mkt_periode", "Periode Marketing", ["marketing-periode"], ["/api/marketing/settings/periode"],
+       ("view", "edit"), {"view": ["toko.view"]}),
     _m("toko", "mkt_content", "Kalender Konten, Diskon, Iklan & Peluncuran",
        ["marketing-content-calendar", "marketing-discounts", "marketing-product-launches"],
        ["/api/marketing/content-calendar", "/api/marketing/discounts", "/api/marketing/product-launches",
@@ -552,6 +556,8 @@ ENDPOINT_RULES: list[tuple[str, str, str, str]] = [
     ("POST", r"/api/rahaza/grn-qc/inspect/[^/]+", "wh_receiving", "approve"),
     # 7 Des 2026: setelan bulan Marketing = Target & Anggaran · Ubah (bacanya swalayan, lihat SELF_SERVICE).
     ("PUT", r"/api/marketing/settings/bulan", "mkt_targets", "edit"),
+    # 10 Des 2026: periode anggaran Marketing per bulan = Periode Marketing · Ubah.
+    ("PUT", r"/api/marketing/settings/periode", "mkt_periode", "edit"),
     # 7 Des 2026: insentif Marketing — hitung draf = Tambah, setujui batch = Setujui.
     ("POST", r"/api/marketing/incentive/batch/[^/]+/hitung", "mkt_incentive", "create"),
     ("POST", r"/api/marketing/incentive/batch/[^/]+/setujui", "mkt_incentive", "approve"),
@@ -692,6 +698,8 @@ _READ_TOKENS = {"preview", "simulate", "search", "calculate", "lookup", "suggest
 SELF_SERVICE = (
     # 7 Des 2026: aturan bulan Marketing (tanggal mulai) dibaca semua layar yang menampilkan bulan Marketing — baca saja.
     ("GET", r"/api/marketing/settings/bulan"),
+    # 10 Des 2026: periode anggaran Marketing dibaca Anggaran, Dashboard, Laporan Rapat Mingguan & Laporan AI — baca saja.
+    ("GET", r"/api/marketing/settings/periode(/sekitar|/selesai)?"),
     ("POST", r"/api/rahaza/attendance/selfie/clock-(in|out)"),
     ("POST", r"/api/rahaza/attendance/sessions/(start|end)"),
     ("POST", r"/api/rahaza/attendance/permits/[^/]+/cancel"),
