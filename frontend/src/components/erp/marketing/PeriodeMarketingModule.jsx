@@ -68,6 +68,9 @@ export default function PeriodeMarketingModule() {
   const baris = (isi?.periode || []).map((p) => ({ ...p, id: p.dari }));
   const riwayat = [...(isi?.riwayat || [])].reverse().slice(0, 5).map((r, i) => ({ ...r, id: `${r.pada}-${i}` }));
   const isianLengkap = (form || []).every((r) => r.dari && r.sampai);
+  // Tutup tanpa pertanyaan bila isian masih sama dengan yang tersimpan (tanya "Buang isian?" hanya bila diubah).
+  const sudahDiubah = !!form && JSON.stringify(form)
+    !== JSON.stringify((isi?.periode || []).map((p) => ({ dari: p.dari, sampai: p.sampai })));
 
   return (
     <PageLayout
@@ -144,7 +147,7 @@ export default function PeriodeMarketingModule() {
       {form && (
         <FormPopup open onClose={() => setForm(null)} judul={`Ubah periode ${isi?.nama_bulan || ''}`}
           keterangan={`Bulan Marketing ${rentang.label || ''}. Satu tanggal hanya boleh masuk satu periode; berlaku untuk semua toko.`}
-          ukuran="panjang" onSimpan={simpan} menyimpan={menyimpan} galat={galatForm} adaIsian
+          ukuran="panjang" onSimpan={simpan} menyimpan={menyimpan} galat={galatForm} adaIsian={sudahDiubah}
           bisaSimpan={isianLengkap && form.length > 0} testId="form-periode-marketing">
           <div className="space-y-3">
             {form.map((r, i) => (
