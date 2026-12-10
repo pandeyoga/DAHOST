@@ -833,6 +833,8 @@ export const PORTAL_NAV = {
           { id: 'marketing-reviews',              label: 'Rating & Ulasan',  icon: ThumbsUp },
           { id: 'marketing-samples',              label: 'Kirim Sample',     icon: PackageSearch },
           { id: 'marketing-task-hub',             label: 'Manajemen Tugas',  icon: ClipboardCheck },
+          // 10 Des 2026 (pemilik): periode anggaran per bulan, tanggal bebas, semua toko — centang sendiri.
+          { id: 'marketing-periode',              label: 'Periode Marketing', icon: CalendarRange },
           { id: 'marketing-integration-settings', label: 'Integrasi API',    icon: Settings },
           { id: 'marketing-webhooks',             label: 'Monitor Webhook',  icon: Zap },
           { id: 'maklon-notifications',           label: 'Notifikasi',       icon: Bell },

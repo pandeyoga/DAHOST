@@ -9,7 +9,7 @@
  * isian (rencana anggaran, belanja manual, biaya KOL) dibuka lewat FormPopup — dulu isian langsung di halaman —
  * dengan simpan yang sama; hapus belanja lewat konfirmasi; warna lewat token.
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Plus, Trash2, RefreshCw, Lock, Pencil, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -22,13 +22,10 @@ import FormPopup, { Isian } from '@/components/ui/form-popup';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from 'sonner';
 import { formatRupiah } from '@/lib/format';
-import { todayWIB, addDaysISO } from '@/lib/waktu';
 import { EmptyState, Notice, StatTile, StatusBadge } from '../moduleAtoms';
 
 const API = process.env.REACT_APP_BACKEND_URL;
 const fmtRp = formatRupiah;
-const BLN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-const tglPendek = (ymd) => { const [y, m, d] = String(ymd || '').split('-').map(Number); return y && m && d ? `${d} ${BLN[m - 1]} ${y}` : String(ymd || ''); };
 
 const CATS = [
   { key: 'ads',      label: 'Iklan',          hint: 'Otomatis: data iklan' },
@@ -68,34 +65,46 @@ export default function BudgetAllocationTab({ token, accounts, period: periodPro
      yang saat ini satu bulan jangan dihapus namun bisa dikonfigurasi balik".
      Setelan dibaca dari `/api/marketing/budget/period-settings`; kalau mode
      `weekly`, layar memakai periode 7-hari (kunci = tanggal MULAI) alih-alih
-     periode bulanan yang dikirim halaman induk. */
+     periode bulanan yang dikirim halaman induk.
+     10 Des 2026 (pemilik): pilihan minggu = periode anggaran BULAN yang dipilih di atas (tanggal bebas, diatur di
+     Marketing › Periode Marketing; bawaan 1–7, 8–14, 15–21, 22–akhir bulan) — dulu 8 minggu Senin mundur dari hari
+     ini, sehingga minggunya bisa melintasi bulan dan tidak mengikuti bulan yang dipilih. */
   const [pSettings, setPSettings] = useState(null);
   const [weekStart, setWeekStart] = useState('');
+  const [isiBulan, setIsiBulan] = useState(null);
   const weekly = (pSettings?.period_mode || 'weekly') === 'weekly';
-  const period = weekly ? (weekStart || pSettings?.current_period || '') : periodProp;
+  const period = weekly ? weekStart : periodProp;
 
   useEffect(() => {
     fetch(`${API}/api/marketing/budget/period-settings`, { headers: authH })
       .then((r) => r.json())
-      .then((d) => {
-        if (!d?.settings) return;
-        setPSettings(d.settings);
-        setWeekStart((w) => w || d.settings.current_period);
-      })
+      .then((d) => { if (d?.settings) setPSettings(d.settings); })
       .catch(() => {});
   }, [token]); // eslint-disable-line
 
-  // Pilihan 8 periode 7-hari terakhir, dihitung dari tanggal mulai periode kini.
-  const weekOptions = (() => {
-    const days = pSettings?.period_days || 7;
-    const base = pSettings?.current_period || todayWIB();
-    const out = [];
-    for (let i = 0; i < 8; i += 1) {
-      const start = addDaysISO(base, -i * days);
-      out.push({ start, label: `${tglPendek(start)} – ${tglPendek(addDaysISO(start, days - 1))}` });
-    }
-    return out;
-  })();
+  useEffect(() => {
+    if (!weekly || !periodProp) return undefined;
+    let batal = false;
+    fetch(`${API}/api/marketing/settings/periode?bulan=${encodeURIComponent(periodProp)}`, { headers: authH })
+      .then((r) => r.json())
+      .then((d) => { if (!batal && Array.isArray(d?.periode)) setIsiBulan(d); })
+      .catch(() => {});
+    return () => { batal = true; };
+  }, [token, periodProp, weekly]); // eslint-disable-line
+
+  // Periode bulan itu + kunci lama yang masih punya rencana/belanja (periodenya diubah sesudah diisi).
+  const weekOptions = useMemo(() => [
+    ...(isiBulan?.periode || []).map((p) => ({ start: p.dari, label: `Minggu ke-${p.ke} · ${p.label}` })),
+    ...(isiBulan?.lama || []).map((p) => ({ start: p.dari, label: `${p.label} (periode lama)` })),
+  ], [isiBulan]);
+
+  // Ganti bulan → pilih periode yang sedang berjalan bila ada di bulan itu, selain itu periode pertama.
+  useEffect(() => {
+    if (!weekOptions.length || weekOptions.some((w) => w.start === weekStart)) return;
+    const berjalan = isiBulan?.berjalan?.dari;
+    setWeekStart(weekOptions.some((w) => w.start === berjalan) ? berjalan : weekOptions[0].start);
+  }, [weekOptions]); // eslint-disable-line
+  const labelTerpilih = weekly ? (weekOptions.find((w) => w.start === period)?.label || period) : monthLabel;
 
   const jsonH = { ...authH, 'Content-Type': 'application/json' };
 
@@ -238,10 +247,17 @@ export default function BudgetAllocationTab({ token, accounts, period: periodPro
       {/* Periode terkunci: tombol Simpan akan ditolak 423 — katakan SEBELUM diklik */}
       {kunciTerkunci && (
         <Notice tone="warning" icon={Lock} testId="budget-locked-banner">
-          Periode <b>{period}</b> untuk toko ini sudah <b>ditutup</b>
+          Periode <b>{labelTerpilih}</b> untuk toko ini sudah <b>ditutup</b>
           {summary.lock?.closed_by_name ? ` oleh ${summary.lock.closed_by_name}` : ''}
           {summary.lock?.reason ? ` — alasan: ${summary.lock.reason}` : ''}.
           Rencana anggaran & catatan belanja tidak bisa diubah sampai periode dibuka kembali (Siklus bulan ini → Lainnya → Buka periode).
+        </Notice>
+      )}
+
+      {weekly && isiBulan?.celah?.length > 0 && (
+        <Notice tone="warning" icon={AlertTriangle} testId="budget-celah-periode">
+          Tanggal {isiBulan.celah.map((c) => c.label).join(', ')} belum masuk periode anggaran mana pun; biayanya tetap
+          terhitung di Siklus bulan ini. Periode diatur di Marketing › Periode Marketing.
         </Notice>
       )}
 
@@ -251,7 +267,7 @@ export default function BudgetAllocationTab({ token, accounts, period: periodPro
             ini tidak muncul dan periode diambil dari halaman induk. */}
         {weekly && (
           <SmartNativeSelect value={weekStart} onChange={(e) => setWeekStart(e.target.value)} searchable={false}
-            className="h-9 w-64" aria-label={`Periode ${pSettings?.period_days || 7} hari`} data-testid="budget-week-select">
+            className="h-9 w-72" aria-label="Periode anggaran" data-testid="budget-week-select">
             {weekOptions.map((w) => <option key={w.start} value={w.start}>{w.label}</option>)}
           </SmartNativeSelect>
         )}

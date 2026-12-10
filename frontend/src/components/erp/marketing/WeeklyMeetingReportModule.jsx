@@ -26,7 +26,7 @@ import DatePicker from '@/components/ui/date-picker';
 import PageLayout from '../layout/PageLayout';
 import { EmptyState, StatTile } from '../moduleAtoms';
 import { toast } from 'sonner';
-import { todayWIB, toWIBDate, addDaysISO } from '@/lib/waktu';
+import { todayWIB } from '@/lib/waktu';
 
 const API = process.env.REACT_APP_BACKEND_URL || '';
 const rp = (n) => `Rp ${Number(n || 0).toLocaleString('id-ID')}`;
@@ -40,19 +40,6 @@ const KANAL = [
   ['ads', 'Iklan'], ['affiliate', 'Afiliasi'], ['campaign', 'Kampanye'],
   ['search', 'Pencarian'], ['organic', 'Organik'], ['other', 'Lainnya'],
 ];
-
-/** Senin minggu itu menurut KALENDER WIB (lib/waktu), apa pun zona perangkat.
- *  `toISOString()` mengembalikan tanggal UTC — di Asia/Jakarta (UTC+7) sebelum
- *  pukul 07.00 itu masih tanggal SEBELUMNYA, jadi pada hari Senin pagi laporan
- *  yang terbuka adalah MINGGU LALU. Rapat mingguan justru dibuka Senin pagi.
- *  `d` = tanggal 'YYYY-MM-DD' atau instan (Date/ISO). */
-function mondayOf(d) {
-  const iso = toWIBDate(d);
-  if (!iso) return '';
-  const [y, m, day] = iso.split('-').map(Number);
-  const wd = (new Date(Date.UTC(y, m - 1, day)).getUTCDay() + 6) % 7;   // 0 = Senin
-  return addDaysISO(iso, -wd);
-}
 
 function Delta({ d }) {
   if (!d) return <span className="text-muted-foreground">—</span>;
@@ -70,7 +57,9 @@ function Delta({ d }) {
 }
 
 export default function WeeklyMeetingReportModule({ token }) {
-  const [weekStart, setWeekStart] = useState(() => mondayOf(todayWIB()));
+  // 10 Des 2026 (pemilik): minggu = periode anggaran Marketing (Periode Marketing). Server memetakan tanggal apa pun
+  // ke periode yang memuatnya; panah kiri/kanan memakai periode sebelum/sesudah dari server.
+  const [weekStart, setWeekStart] = useState(() => todayWIB());
   const [accountId, setAccountId] = useState('');
   const [accounts, setAccounts] = useState([]);
   const [data, setData] = useState(null);
@@ -109,7 +98,10 @@ export default function WeeklyMeetingReportModule({ token }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const shift = (days) => setWeekStart(mondayOf(addDaysISO(weekStart, days)));
+  const shift = (arah) => {
+    const p = arah < 0 ? data?.periode?.minggu_sebelumnya : data?.periode?.minggu_berikutnya;
+    if (p?.mulai) setWeekStart(p.mulai);
+  };
 
   const download = async (fmt) => {
     setBusy(fmt);
@@ -182,11 +174,11 @@ export default function WeeklyMeetingReportModule({ token }) {
       </>}
       filters={<>
         <div className="flex items-center gap-1">
-          <Button variant="outline" size="icon" onClick={() => shift(-7)} data-testid="weekly-prev" title="Minggu lalu" aria-label="Minggu lalu"><ChevronLeft /></Button>
+          <Button variant="outline" size="icon" onClick={() => shift(-1)} disabled={!data?.periode?.minggu_sebelumnya} data-testid="weekly-prev" title="Minggu lalu" aria-label="Minggu lalu"><ChevronLeft /></Button>
           <div className="w-44" title="Pilih tanggal apa pun di minggu itu">
-            <DatePicker value={weekStart} onChange={(v) => v && setWeekStart(mondayOf(v))} bolehKosong={false} testId="weekly-date" />
+            <DatePicker value={data?.periode?.mulai || weekStart} onChange={(v) => v && setWeekStart(v)} bolehKosong={false} testId="weekly-date" />
           </div>
-          <Button variant="outline" size="icon" onClick={() => shift(7)} data-testid="weekly-next" title="Minggu depan" aria-label="Minggu depan"><ChevronRight /></Button>
+          <Button variant="outline" size="icon" onClick={() => shift(1)} disabled={!data?.periode?.minggu_berikutnya} data-testid="weekly-next" title="Minggu depan" aria-label="Minggu depan"><ChevronRight /></Button>
         </div>
         <SmartNativeSelect className="w-56" value={accountId} onChange={(e) => setAccountId(e.target.value)} data-testid="weekly-account">
           <option value="">Semua toko + gabungan</option>
@@ -195,7 +187,7 @@ export default function WeeklyMeetingReportModule({ token }) {
         {data?.periode && (
           <span className="text-sm text-muted-foreground" data-testid="weekly-period-label"
             title={`${data.periode.dasar_minggu} · pembanding: ${data.periode.minggu_sebelumnya?.label || '—'}`}>
-            {data.periode.minggu} · {data.periode.label}
+            Minggu {data.periode.minggu} · {data.periode.label}
           </span>
         )}
       </>}

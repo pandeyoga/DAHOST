@@ -18,6 +18,7 @@ from auth import require_auth
 from core import entities as _ent
 from core import laporan_marketing as lm
 from core import marketing_account_scope as scope
+from core import periode_anggaran as _periode
 from core import ukuran_penjualan as U
 from database import get_db
 from utils.waktu import today_wib
@@ -35,6 +36,15 @@ async def _konteks(request: Request, toko_id: Optional[str]):
     return user, db, cv, accounts
 
 
+async def _bawaan_mingguan(db, jenis: str, dari: Optional[str], sampai: Optional[str]):
+    """10 Des 2026: laporan mingguan tanpa tanggal = periode Marketing terakhir yang sudah selesai (Periode Marketing,
+    bawaan 1–7/8–14/15–21/22–akhir bulan), bukan lagi pekan Senin–Minggu."""
+    if jenis != "mingguan" or dari or sampai:
+        return dari, sampai
+    p = (await _periode.selesai_terakhir(db, today_wib(), 1))[0]
+    return p["dari"], p["sampai"]
+
+
 @router.get("/fakta")
 async def fakta(request: Request,
                 jenis: str = Query("mingguan", pattern="^(mingguan|bulanan|rentang)$"),
@@ -42,6 +52,7 @@ async def fakta(request: Request,
                 toko_id: Optional[str] = Query(None), simpan: bool = Query(True)):
     user, db, cv, accounts = await _konteks(request, toko_id)
     try:
+        dari, sampai = await _bawaan_mingguan(db, jenis, dari, sampai)
         a, b, label = lm.periode_laporan(jenis, today_wib(), dari, sampai)
         isi = await lm.paket_fakta(db, accounts, jenis=jenis, dari=a, sampai=b, label=label, cv=cv)
     except lm.GalatLaporan as e:
@@ -69,7 +80,8 @@ async def susun(body: SusunIn, request: Request):
     if body.jenis not in lm.JENIS:
         raise HTTPException(400, "Jenis laporan harus mingguan, bulanan, atau rentang.")
     try:
-        a, b, label = lm.periode_laporan(body.jenis, today_wib(), body.dari, body.sampai)
+        dari, sampai = await _bawaan_mingguan(get_db(), body.jenis, body.dari, body.sampai)
+        a, b, label = lm.periode_laporan(body.jenis, today_wib(), dari, sampai)
     except lm.GalatLaporan as e:
         raise HTTPException(e.status, e.pesan) from None
     except ValueError:

@@ -4,7 +4,7 @@ const BLN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Ag
 const pad = (n) => String(n).padStart(2, '0');
 const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-/** 8 pekan terakhir yang sudah lewat (Senin–Minggu), terbaru dulu. */
+/** 8 pekan terakhir yang sudah lewat (Senin–Minggu), terbaru dulu — cadangan bila periode Marketing gagal dimuat. */
 export function pilihanPekan(hariIni = new Date(), n = 8) {
   const d = new Date(hariIni.getFullYear(), hariIni.getMonth(), hariIni.getDate());
   const geser = (d.getDay() + 6) % 7;            // 0 = Senin

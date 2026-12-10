@@ -35,6 +35,7 @@ import { CATATAN_KELOMPOK, klasifikasiPeriode, pesanGagal, rapikanHarian, spec }
 import { toast } from 'sonner';
 import { formatRupiah } from '@/lib/format';
 import { todayWIB } from '@/lib/waktu';
+import { usePeriodeSekitar } from '@/lib/periodeAnggaran';
 
 const API_BASE = process.env.REACT_APP_BACKEND_URL;
 const PLATFORM_LABEL = { shopee: 'Shopee', tiktok: 'TikTok Shop', tiktokshop: 'TikTok Shop', tokopedia: 'Tokopedia', lazada: 'Lazada' };
@@ -60,7 +61,8 @@ export default function MarketingDashboard({ token, onNavigate }) {
   );
   // Jenis periode (bulan Marketing / minggu Senin / rentang) + bulan Marketing untuk angka RESMI
   // (target/anggaran/KOL) = bulan tempat tanggal akhir rentang berada.
-  const info = useMemo(() => klasifikasiPeriode(period, todayWIB()), [period]);
+  const sekitar = usePeriodeSekitar();      // 10 Des 2026: "Minggu ini/lalu" = periode anggaran Marketing
+  const info = useMemo(() => klasifikasiPeriode(period, todayWIB(), sekitar), [period, sekitar]);
 
   const fetchData = useCallback(async () => {
     setLoading(true);

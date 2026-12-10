@@ -171,10 +171,11 @@ export function BagianIklan({ token, periode, tokoId, muatUlang, onNavigate }) {
 
 // ── Anggaran vs realisasi ─────────────────────────────────────────────────────────────────────
 export function BagianAnggaran({ token, info, tokoId, siklus, muatUlang, onNavigate }) {
-  // Setelan periode anggaran (Target & Anggaran › Anggaran): mingguan Senin (bawaan) atau bulanan.
+  // Setelan periode anggaran (Target & Anggaran › Anggaran): per minggu (bawaan; tanggalnya dari Periode Marketing)
+  // atau bulanan.
   const setelan = useAmbilJson(`${API}/api/marketing/budget/period-settings`, token, muatUlang);
   const st = setelan.data?.settings;
-  const susunMingguan = st?.period_mode === 'weekly' && Number(st?.period_days) === 7;
+  const susunMingguan = st?.period_mode === 'weekly';
   const mingguan = info.jenis === 'minggu' && susunMingguan;
   const urlMinggu = mingguan
     ? `${API}/api/marketing/budget/summary?period=${info.minggu}${tokoId ? `&account_id=${encodeURIComponent(tokoId)}` : ''}`
@@ -187,13 +188,13 @@ export function BagianAnggaran({ token, info, tokoId, siklus, muatUlang, onNavig
   const baris = galat ? [] : barisAnggaran(cats);
   const totalRencana = mingguan ? Number(minggu.data?.total_budget || 0) : Number(siklus.data?.totals?.total_plan || 0);
   const totalPakai = mingguan ? Number(minggu.data?.total_spend || 0) : Number(siklus.data?.totals?.total_spend || 0);
-  const labelPeriode = mingguan ? `minggu ${labelMinggu(info.minggu)}` : `bulan ${labelBulanMarketing(info.bulan)}`;
+  const labelPeriode = mingguan ? `minggu ${info.label || labelMinggu(info.minggu)}` : `bulan ${labelBulanMarketing(info.bulan)}`;
   const sp = spec('batang_horizontal', baris, [{ kunci: 'plan', nama: 'Rencana' }, { kunci: 'spend', nama: 'Terpakai' }]);
   const buka = () => onNavigate?.('marketing-targets');
 
   const catatan = [
     info.jenis === 'minggu' && st && !mingguan
-      && 'Periode anggaran tidak disusun per minggu Senin, jadi yang tampil anggaran bulan Marketing tempat minggu ini berakhir.',
+      && 'Periode anggaran tidak disusun per minggu, jadi yang tampil anggaran bulan Marketing tempat minggu ini berakhir.',
     info.jenis === 'rentang' && 'Anggaran dibaca per bulan Marketing tempat tanggal akhir periode berada.',
     info.jenis !== 'minggu' && susunMingguan
       && 'Rencana mingguan tidak ikut di rencana bulanan ini; pilih "Minggu ini" atau "Minggu lalu" untuk melihatnya.',

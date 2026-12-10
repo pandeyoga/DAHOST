@@ -431,9 +431,8 @@ PERIODE_ANGGARAN = {"type": "string", "pattern": r"^\d{4}-(0[1-9]|1[0-2])(-(0[1-
 def _label_periode(p: str) -> str:
     if len(p) == 7:
         return U.label_bulan(p)
-    d = date.fromisoformat(p)
-    akhir = d + timedelta(days=6)
-    return f"7 hari mulai {label_tanggal(p)} (s.d. {label_tanggal(akhir.isoformat())})"
+    # 10 Des 2026: panjang periode mingguan diatur di Marketing › Periode Marketing (tanggal bebas per bulan).
+    return f"periode mulai {label_tanggal(p)}"
 
 
 def _bbc(doc: Optional[dict]) -> Dict[str, float]:
@@ -474,14 +473,15 @@ async def _balikkan_anggaran(ctx, periode: str, entri: List[dict], alasan: str, 
         "live=livehost, sampel=sample, diskon=diskon; Rupiah) untuk satu atau beberapa toko pada satu periode — "
         "sama dengan layar Target & Anggaran (tab Anggaran). Hanya menyiapkan KARTU KONFIRMASI (lama → baru per "
         "kategori); tidak ada yang tersimpan sebelum pengguna menekan Setujui.\n"
-        "Periode TTTT-BB (bulanan) atau TTTT-BB-HH (periode 7 hari mulai tanggal itu, bawaan layar). Kategori "
+        "Periode TTTT-BB (bulanan) atau TTTT-BB-HH (tanggal MULAI salah satu periode anggaran bulan itu, bawaan layar; "
+        "diatur di Marketing › Periode Marketing, bawaan tanggal 1, 8, 15, 22). Kategori "
         "yang tidak disebut tetap seperti sekarang. Aturan: hanya SPV/Manager Marketing atau owner; toko dalam "
         "lingkup pengguna & CV terpilih; periode yang sudah ditutup ditolak. Ini RENCANA, bukan biaya: tidak "
         "membuat pengeluaran atau jurnal apa pun. Bisa dibalikkan (rencana lama dipulihkan)."),
     input_schema={
         "type": "object",
         "properties": {
-            "periode": {**PERIODE_ANGGARAN, "description": "TTTT-BB atau TTTT-BB-HH (mulai periode 7 hari)."},
+            "periode": {**PERIODE_ANGGARAN, "description": "TTTT-BB atau TTTT-BB-HH (tanggal mulai periode anggaran)."},
             "toko": {"type": "array", "minItems": 1, "maxItems": 20,
                      "items": {"type": "object", "properties": {
                          "toko_id": {"type": "string", "minLength": 1},
@@ -531,11 +531,11 @@ class RencanaAnggaranMarketing:
         except AlatError:
             mode = None
         if mode == "weekly" and len(periode) == 7:
-            peringatan.append("Layar anggaran saat ini memakai periode 7 hari; rencana BULANAN ini tetap tersimpan, "
+            peringatan.append("Layar anggaran saat ini memakai periode per minggu; rencana BULANAN ini tetap tersimpan, "
                               "tetapi baru tampil bila layar dipindah ke periode bulanan.")
         if mode == "monthly" and len(periode) == 10:
-            peringatan.append("Layar anggaran saat ini memakai periode bulanan; rencana 7 hari ini tetap tersimpan, "
-                              "tetapi baru tampil bila layar dipindah ke periode 7 hari.")
+            peringatan.append("Layar anggaran saat ini memakai periode bulanan; rencana mingguan ini tetap tersimpan, "
+                              "tetapi baru tampil bila layar dipindah ke periode per minggu.")
         perubahan, ubah = [], []
         berubah = 0
         tot_lama = tot_baru = 0.0

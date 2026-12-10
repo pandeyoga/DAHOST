@@ -49,6 +49,7 @@ from auth import require_auth, serialize_doc
 from core import marketing_sales_shape as _shape
 from core import marketing_cycle as _cycle
 from core import bulan_marketing as _bulan
+from core import periode_anggaran as _periode
 from core import marketing_account_scope as _scope
 from core.authz import only  # T-01 2.3
 from core.roles import MARKETING_ROLES  # T-01 2.3
@@ -168,21 +169,27 @@ def period_bounds(period: str, days: int = DEFAULT_PERIOD_DAYS) -> tuple:
     return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
 
 
-def awal_periode_berjalan(today: str, mode: str, days: int = DEFAULT_PERIOD_DAYS) -> str:
-    """Periode anggaran yang sedang berjalan untuk tanggal `today` ('YYYY-MM-DD').
+async def _hari_periode(db, period: str) -> int:
+    """Panjang periode anggaran (hari). Periode ``YYYY-MM-DD`` dibaca dari Periode Marketing (tanggal bebas per
+    bulan, 10 Des 2026); bulanan mengabaikan angka ini."""
+    lama = await _periode.hari_lama(db)
+    if len(str(period)) != 10:
+        return lama
+    return await _periode.jumlah_hari(db, period, lama)
 
-    2026-11-11 (owner: "mingguannya dari hari Senin, kenapa mulai dari hari ini?") — periode
-    mingguan dulu dimulai dari HARI INI, sehingga daftar pilihan bergeser setiap hari (11–17 Nov,
-    4–10 Nov, …) dan tidak pernah sama dengan minggu kerja. Sekarang periode yang panjangnya
-    kelipatan 7 hari dimulai hari SENIN minggu ini; daftar mundur per `days` dari sana tetap
-    selalu jatuh pada Senin. Panjang lain (mis. 10 hari) tetap mulai hari ini.
-    """
-    if mode != 'weekly':
-        return _bulan.periode_dari(today)      # tanggal 26 ke atas sudah bulan berikutnya
-    d = datetime.strptime(today, "%Y-%m-%d")
-    if int(days or DEFAULT_PERIOD_DAYS) % 7 == 0:
-        d = d - timedelta(days=d.weekday())      # weekday(): Senin = 0
-    return d.strftime("%Y-%m-%d")
+
+async def _cek_awal_periode(db, period: str) -> None:
+    """Rencana/belanja mingguan hanya boleh memakai tanggal MULAI salah satu periode bulan itu (atau kunci lama yang
+    sudah punya data, supaya data lama tetap bisa diperbaiki)."""
+    if len(str(period)) != 10:
+        return
+    ym = _bulan.periode_dari(period)
+    isi = await _periode.daftar_bulan(db, ym)
+    if period in {p['dari'] for p in isi['periode']} or period in await _periode.kunci_lama(db, ym):
+        return
+    pilihan = ', '.join(p['label'] for p in isi['periode'])
+    raise HTTPException(422, f"Tanggal {period} bukan awal periode anggaran {isi['nama_bulan']}. Pilih salah satu: "
+                             f"{pilihan} (diatur di Marketing › Periode Marketing).")
 
 
 def _date_filter(period: str, days: int = DEFAULT_PERIOD_DAYS) -> dict:
@@ -306,7 +313,7 @@ async def _manual_spend(db, account_id: str, period: str):
     return {k: round(v, 2) for k, v in by_cat.items()}
 
 
-async def _sales_revenue(db, account_id: str, period: str) -> float:
+async def _sales_revenue(db, account_id: str, period: str, days: int = DEFAULT_PERIOD_DAYS) -> float:
     """Total sales (revenue) akun pada periode utk ROI.
 
     Robust ke dua bentuk dokumen marketing_sales_data:
@@ -315,7 +322,7 @@ async def _sales_revenue(db, account_id: str, period: str) -> float:
     Entri 'live' di-skip agar tidak dobel-hitung dengan 'total'.
     """
     rows = await db.marketing_sales_data.find(
-        {'account_id': account_id, 'date': _date_filter(period)},
+        {'account_id': account_id, 'date': _date_filter(period, days)},
         {'_id': 0}      # F0.3 — proyeksi penuh: bentuk dokumen bisa kanonik/rata/seed lama
     ).to_list(10000)
     tot = 0.0
@@ -338,11 +345,18 @@ async def read_period_settings(request: Request):
     db = get_db()
     st = await get_period_settings(db)
     today = wib_date_str()
-    st['current_period'] = awal_periode_berjalan(today, st['period_mode'], st['period_days'])
-    a, b = period_bounds(st['current_period'], st['period_days'])
+    if st['period_mode'] == 'weekly':
+        # 10 Des 2026 (pemilik): periode per bulan Marketing, tanggalnya diatur di Marketing › Periode Marketing
+        # (bawaan 1–7, 8–14, 15–21, 22–akhir bulan). Bulan sebelum Desember 2026 tetap minggu Senin.
+        p = await _periode.berjalan(db, today)
+        st['current_period'], a, b = p['dari'], p['dari'], p['sampai']
+        st['current_label'] = p['label']
+    else:
+        st['current_period'] = _bulan.periode_dari(today)
+        a, b = period_bounds(st['current_period'], st['period_days'])
     st['current_range'] = {'start': a, 'end': b}
     st['options'] = [
-        {'mode': 'weekly', 'label': f"{st['period_days']} hari (default)"},
+        {'mode': 'weekly', 'label': 'Periode per bulan (diatur di Periode Marketing)'},
         {'mode': 'monthly', 'label': '1 bulan (perilaku lama)'},
     ]
     return {'ok': True, 'settings': st}
@@ -397,6 +411,7 @@ async def upsert_budget(data: BudgetUpsert, request: Request):
     # F6 — rencana anggaran adalah keputusan SPV, bukan staf toko
     await _scope.assert_can_write_target(user, 'rencana anggaran')
     await _scope.assert_account_visible(db, user, data.account_id)
+    await _cek_awal_periode(db, data.period)
     # F5.3 — periode yang sudah ditutup tidak boleh berubah lagi (HTTP 423).
     await _cycle.assert_period_open(db, data.account_id, data.period,
                                     action='mengubah rencana anggaran')
@@ -433,6 +448,7 @@ async def add_spend(data: SpendEntry, request: Request):
     if data.category not in CATEGORIES:
         raise HTTPException(400, f"category harus salah satu: {', '.join(CATEGORIES)}")
     db = get_db()
+    await _cek_awal_periode(db, data.period)
     # F5.3 — belanja tidak boleh ditambahkan ke bulan yang sudah ditutup.
     await _cycle.assert_period_open(db, data.account_id, data.period,
                                     action='mencatat belanja')
@@ -544,7 +560,7 @@ async def budget_summary(request: Request, account_id: Optional[str] = None, per
     user = await require_auth(request)
     _valid_period(period)
     db = get_db()
-    _days = (await get_period_settings(db))['period_days']
+    _days = await _hari_periode(db, period)
     if account_id:
         return await _ringkasan_anggaran_toko(db, account_id, period, _days)
 
@@ -604,7 +620,7 @@ async def _ringkasan_anggaran_toko(db, account_id: str, period: str, _days: int)
         total_budget += b
         total_spend += s
 
-    sales = _num(daily.get('revenue')) or await _sales_revenue(db, account_id, period)
+    sales = _num(daily.get('revenue')) or await _sales_revenue(db, account_id, period, _days)
     _lo, _hi = _cycle.period_range(period, _days)
     total_budget = round(total_budget, 2)
     total_spend = round(total_spend, 2)

@@ -25,7 +25,11 @@ bisa dihitung, BUKAN 0), dan kenyataan bahwa omzet ini **sebelum potongan
 platform**. Laporan yang tidak menyebut lubangnya sendiri akan dipakai seolah
 lengkap, dan itu jauh lebih mahal daripada laporan yang mengaku belum lengkap.
 
-Minggu = **Senin–Minggu** (kesepakatan owner 2026-08-12).
+Minggu = **periode anggaran Marketing** (keputusan pemilik 10 Des 2026: "ikut tanggal yang diatur, tidak apa apa
+tidak usah terlalu strict"): rentang tanggal per bulan dari Marketing › Periode Marketing (`core.periode_anggaran`),
+bawaan 1–7, 8–14, 15–21, 22–akhir bulan. Panjang periode bisa berbeda (minggu ke-4 bisa 8–10 hari); pembandingnya
+periode sebelumnya, dan beda panjang itu dicatat di `catatan_data`. Bulan sebelum Desember 2026 tetap Senin–Minggu
+(kesepakatan owner 2026-08-12).
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ from core import marketing_daily_rollup as _rollup
 from core import marketing_returns as _ret
 from core import ukuran_penjualan as _ukuran
 from core import bulan_marketing as _bulan
+from core import periode_anggaran as _periode
 from utils.waktu import today_wib
 
 DAILY = "marketing_sales_data"
@@ -86,12 +91,13 @@ def monday_of(value: Any = None) -> date:
     return d - timedelta(days=d.weekday())
 
 
-def week_dates(start: date) -> List[str]:
-    return [(start + timedelta(days=i)).isoformat() for i in range(7)]
+def week_dates(start: date, end: Optional[date] = None) -> List[str]:
+    end = end or start + timedelta(days=6)
+    return [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
 
 
-def week_label(start: date) -> str:
-    end = start + timedelta(days=6)
+def week_label(start: date, end: Optional[date] = None) -> str:
+    end = end or start + timedelta(days=6)
     if start.month == end.month:
         return (f"{start.day}–{end.day} {_BULAN[end.month - 1]} {end.year}")
     if start.year == end.year:
@@ -211,7 +217,7 @@ async def _orders_side(db, account_id: str, dates: List[str]) -> Dict[str, Any]:
         yang SAMA untuk rentang yang sama.
     """
     start = datetime.strptime(dates[0], "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    end = start + timedelta(days=7)
+    end = datetime.strptime(dates[-1], "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
     rows = await db[ORDERS].find(
         {"account_id": account_id, "order_date": {"$gte": start, "$lt": end}},
         {"_id": 0}).to_list(50000)
@@ -272,10 +278,22 @@ async def build_weekly_report(db, week_start: Any = None,
     (``None`` = semua). Tanpa parameter ini, staf yang memegang satu toko melihat
     angka SEMBILAN toko di laporan rapat — termasuk omzet & biaya toko rekannya.
     """
-    start = monday_of(week_start)
-    dates = week_dates(start)
-    prev_start = start - timedelta(days=7)
-    prev_dates = week_dates(prev_start)
+    acuan = week_start if week_start not in (None, "") else today_wib()
+    if isinstance(acuan, datetime):
+        acuan = acuan.date()
+    try:   # tanggal apa pun → periode yang memuatnya (Periode Marketing)
+        tg = await _periode.tetangga(db, acuan.isoformat() if isinstance(acuan, date) else str(acuan)[:10])
+    except ValueError as exc:
+        raise ValueError("week_start harus format YYYY-MM-DD") from exc
+    ini, sebelum, sesudah = tg["ini"], tg["sebelum"], tg["sesudah"]
+    start, end = date.fromisoformat(ini["dari"]), date.fromisoformat(ini["sampai"])
+    dates = week_dates(start, end)
+    if sebelum:
+        prev_start, prev_end = date.fromisoformat(sebelum["dari"]), date.fromisoformat(sebelum["sampai"])
+    else:
+        prev_start, prev_end = start - timedelta(days=7), start - timedelta(days=1)
+    prev_dates = week_dates(prev_start, prev_end)
+    lama = _periode.pakai_minggu_senin(ini.get("bulan") or _bulan.periode_dari(start))
 
     q: Dict[str, Any] = {"id": account_id} if account_id else {}
     if account_ids is not None:
@@ -454,16 +472,26 @@ async def build_weekly_report(db, week_start: Any = None,
                      f"{gabungan['nilai_belum_dikirim']:,}".replace(",", ".")
                      + ") — lihat menu Monitoring Pengiriman untuk daftar prioritasnya.")
 
+    if len(dates) != len(prev_dates):
+        notes.append(f"Periode ini {len(dates)} hari, pembandingnya ({week_label(prev_start, prev_end)}) "
+                     f"{len(prev_dates)} hari — persen naik/turun membandingkan TOTAL, bukan rata-rata per hari.")
+
+    bln = _bulan.bulan_dari(start)
     return {
         "periode": {
-            "minggu": iso_week(start),
-            "label": week_label(start),
+            "minggu": f"ke-{ini.get('ke') or 1} {_BULAN[bln[1] - 1][:3]} {bln[0]}",
+            "label": week_label(start, end),
             "mulai": start.isoformat(),
-            "selesai": (start + timedelta(days=6)).isoformat(),
-            "hari": [{"tanggal": d, "nama": _HARI[i]} for i, d in enumerate(dates)],
+            "selesai": end.isoformat(),
+            "jumlah_hari": len(dates),
+            "hari": [{"tanggal": d, "nama": _HARI[date.fromisoformat(d).weekday()]} for d in dates],
             "minggu_sebelumnya": {"mulai": prev_start.isoformat(),
-                                  "label": week_label(prev_start)},
-            "dasar_minggu": "Senin–Minggu",
+                                  "label": week_label(prev_start, prev_end)},
+            "minggu_berikutnya": ({"mulai": sesudah["dari"],
+                                   "label": week_label(date.fromisoformat(sesudah["dari"]),
+                                                       date.fromisoformat(sesudah["sampai"]))}
+                                  if sesudah else None),
+            "dasar_minggu": "Senin–Minggu" if lama else "Periode Marketing",
         },
         "lingkup": {"account_id": account_id, "semua_toko": account_id is None},
         "gabungan": gabungan,
