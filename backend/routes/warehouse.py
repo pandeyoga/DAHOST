@@ -251,19 +251,20 @@ async def create_receiving(request: Request):
     # sedangkan "Buat GR dari PO" memakai `gen_prefixed_number` — dua deret pada satu index unik
     # `receipt_number` ⇒ cepat atau lambat bertabrakan (HTTP 500). Kanonik = gen_prefixed_number
     # (kunci `warehouse_receiving.receipt_number`, format bisa diatur owner, menyembuhkan diri).
+    # 13 Des 2026 (Fase 1 pengadaan): satu PO = satu penerimaan draf terbuka (sama dengan "Terima barang" di PO).
+    # Diperiksa SEBELUM nomor GR diambil supaya penolakan tidak membuang nomor.
+    if body.get("po_id"):
+        _ada = await db.warehouse_receiving.find_one(
+            {"po_id": body.get("po_id"), "status": {"$in": ["draft", "processing"]}}, {"_id": 0, "receipt_number": 1})
+        if _ada:
+            raise HTTPException(409, f"PO {body.get('po_number') or ''} sudah punya penerimaan "
+                                     f"{_ada.get('receipt_number') or ''} yang belum dikonfirmasi. Lanjutkan penerimaan "
+                                     "itu (catat qty yang datang), jangan membuat penerimaan baru.")
     receipt_number = await gen_prefixed_number(db, "warehouse_receiving", "receipt_number", "GR-", 5)
     
     # Sprint 2.1: PO reference for 3-way matching (optional but recommended)
     po_id = body.get("po_id") or None
     po_number = body.get("po_number") or ""
-    # 13 Des 2026 (Fase 1 pengadaan): satu PO = satu penerimaan draf terbuka (sama dengan "Terima barang" di PO).
-    if po_id:
-        _ada = await db.warehouse_receiving.find_one(
-            {"po_id": po_id, "status": {"$in": ["draft", "processing"]}}, {"_id": 0, "receipt_number": 1})
-        if _ada:
-            raise HTTPException(409, f"PO {po_number or ''} sudah punya penerimaan {_ada.get('receipt_number') or ''} "
-                                     "yang belum dikonfirmasi. Lanjutkan penerimaan itu (catat qty yang datang), jangan "
-                                     "membuat penerimaan baru.")
     
     receipt = {
         "id": new_id(),
