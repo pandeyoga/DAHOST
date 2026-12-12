@@ -362,12 +362,13 @@ def test_harga_po_setelah_draf_hanya_keuangan_dengan_alasan_dan_tercatat(monkeyp
     assert db.warehouse_receiving.docs[0]["items"][0]["unit_cost"] == 1100        # GR draf ikut
 
 
-def test_harga_po_draf_lewat_edit_pengadaan_bukan_jalur_keuangan(monkeypatch):
+def test_harga_po_draf_diisi_pengadaan_tanpa_alasan(monkeypatch):
+    """13 Des 2026 (Fase 1 pengadaan): PO draf belum punya layar ubah, jadi harga barisnya diisi lewat tombol yang
+    sama oleh Pengadaan (pengelola PO) — tanpa alasan wajib. PO dari PR berharga Rp0 tidak lagi macet."""
     db = _po_db(status="draft")
-    rpo = _po_env(monkeypatch, db, FIN)
-    with pytest.raises(HTTPException) as e:
-        run(rpo.change_po_line_price("PO1", "p1", Req({"unit_cost": 1200, "reason": "x"})))
-    assert e.value.status_code == 400 and "draf" in e.value.detail
+    rpo = _po_env(monkeypatch, db, PROC)
+    out = run(rpo.change_po_line_price("PO1", "p1", Req({"unit_cost": 1200})))
+    assert out["items"][0]["unit_cost"] == 1200 and out["total_value"] == 120000
     import routes.rahaza_po as rpo_mod
     assert "pending_approval" in rpo_mod.PRICE_LOCKED_STATUSES and "draft" not in rpo_mod.PRICE_LOCKED_STATUSES
 

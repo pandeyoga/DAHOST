@@ -366,12 +366,14 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
 
   const savePriceEdit = async () => {
     if (!priceEdit || !selectedPO) return;
-    if (!String(priceEdit.reason || '').trim()) { toast.error('Alasan perubahan harga wajib diisi.'); return; }
+    // 13 Des 2026 (Fase 1): PO draf/ditolak — harga diisi Pengadaan tanpa alasan; sesudah diajukan alasan wajib.
+    const hargaDraf = ['draft', 'rejected'].includes(selectedPO.status);
+    if (!hargaDraf && !String(priceEdit.reason || '').trim()) { toast.error('Alasan perubahan harga wajib diisi.'); return; }
     setSaving(true);
     try {
       const r = await fetch(`/api/rahaza/purchase-orders/${selectedPO.id}/items/${priceEdit.item.id}/price`, {
         method: 'POST', headers,
-        body: JSON.stringify({ unit_cost_input: Number(priceEdit.value) || 0, reason: priceEdit.reason.trim() }),
+        body: JSON.stringify({ unit_cost_input: Number(priceEdit.value) || 0, reason: String(priceEdit.reason || '').trim() }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : `Gagal mengubah harga (HTTP ${r.status})`);
@@ -570,7 +572,9 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
         return;
       }
       const gr = await r.json();
-      toast.success(`Penerimaan ${gr.receipt_number} dibuat dari PO ${po.po_number}. ${gr.items.length} item siap diterima.`);
+      toast.success(gr.existing
+        ? `PO ${po.po_number} sudah punya penerimaan ${gr.receipt_number} yang belum dikonfirmasi — dibuka.`
+        : `Penerimaan ${gr.receipt_number} dibuat dari PO ${po.po_number}. ${gr.items.length} item siap diterima.`);
       // Navigate to ReceivingModule with the new GR id (let module handle the deep link)
       onNavigate?.('wh-receiving', { receipt_id: gr.id, po_id: po.id, po_number: po.po_number });
       fetchList();
@@ -1315,17 +1319,19 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
       <FormPopup open={!!(priceEdit && selectedPO)} onClose={() => setPriceEdit(null)} ukuran="pendek"
         testId="po-price-edit-modal" judul="Ubah harga baris PO"
         keterangan={priceEdit && selectedPO
-          ? `${priceEdit.item.material_name || priceEdit.item.description || 'Baris PO'} di ${selectedPO.po_number}. Harga baru berlaku untuk barang yang belum diterima; selisih barang yang sudah diterima diselesaikan lewat faktur pemasok (masuk HPP).`
+          ? (['draft', 'rejected'].includes(selectedPO.status)
+            ? `${priceEdit.item.material_name || priceEdit.item.description || 'Baris PO'} di ${selectedPO.po_number}. Isi harga sesuai penawaran pemasok sebelum PO diajukan.`
+            : `${priceEdit.item.material_name || priceEdit.item.description || 'Baris PO'} di ${selectedPO.po_number}. Harga baru berlaku untuk barang yang belum diterima; selisih barang yang sudah diterima diselesaikan lewat faktur pemasok (masuk HPP).`)
           : undefined}
         onSimpan={savePriceEdit} menyimpan={saving} labelSimpan="Simpan harga"
-        bisaSimpan={!!String(priceEdit?.reason || '').trim()}>
+        bisaSimpan={['draft', 'rejected'].includes(selectedPO?.status) || !!String(priceEdit?.reason || '').trim()}>
         {priceEdit && (<>
           <Isian label={`Harga per ${priceEdit.item.uom || priceEdit.item.base_uom || 'satuan'} (Rp)`} htmlFor="po-price-edit-value">
             <MoneyInput id="po-price-edit-value" value={priceEdit.value}
               onChange={e => setPriceEdit(p => ({ ...p, value: e.target.value }))}
               className="text-right" data-testid="po-price-edit-value" />
           </Isian>
-          <Isian label="Alasan" wajib htmlFor="po-price-edit-reason">
+          <Isian label="Alasan" wajib={!['draft', 'rejected'].includes(selectedPO?.status)} htmlFor="po-price-edit-reason">
             <Input id="po-price-edit-reason" value={priceEdit.reason}
               onChange={e => setPriceEdit(p => ({ ...p, reason: e.target.value }))}
               placeholder="mis. harga naik sesuai penawaran baru" data-testid="po-price-edit-reason" />

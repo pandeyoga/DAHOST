@@ -439,8 +439,9 @@ async def supplier_options(request: Request, search: Optional[str] = None):
         q["$or"] = [{"name": rx}, {"code": rx}]
     rows = await db.rahaza_suppliers.find(
         q,
-        {"_id": 0, "id": 1, "code": 1, "name": 1, "payment_terms": 1, "currency": 1,
-         "phone": 1, "email": 1, "address": 1, "lead_time_days": 1, "contacts": 1},
+        # 13 Des 2026 (Fase 1): `tax_type` WAJIB ikut — tanpa itu form PO menganggap semua pemasok PKP (PPN 11%).
+        {"_id": 0, "id": 1, "code": 1, "name": 1, "payment_terms": 1, "payment_term_days": 1, "currency": 1,
+         "tax_type": 1, "phone": 1, "email": 1, "address": 1, "lead_time_days": 1, "contacts": 1},
     ).sort("name", 1).to_list(1000)
     return {"items": serialize_doc(rows)}
 

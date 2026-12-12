@@ -256,6 +256,14 @@ async def create_receiving(request: Request):
     # Sprint 2.1: PO reference for 3-way matching (optional but recommended)
     po_id = body.get("po_id") or None
     po_number = body.get("po_number") or ""
+    # 13 Des 2026 (Fase 1 pengadaan): satu PO = satu penerimaan draf terbuka (sama dengan "Terima barang" di PO).
+    if po_id:
+        _ada = await db.warehouse_receiving.find_one(
+            {"po_id": po_id, "status": {"$in": ["draft", "processing"]}}, {"_id": 0, "receipt_number": 1})
+        if _ada:
+            raise HTTPException(409, f"PO {po_number or ''} sudah punya penerimaan {_ada.get('receipt_number') or ''} "
+                                     "yang belum dikonfirmasi. Lanjutkan penerimaan itu (catat qty yang datang), jangan "
+                                     "membuat penerimaan baru.")
     
     receipt = {
         "id": new_id(),

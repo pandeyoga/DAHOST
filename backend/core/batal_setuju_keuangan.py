@@ -68,7 +68,7 @@ async def _balik_ap(db, d: dict, user: dict, alasan: str) -> dict:
 
 daftar(Jenis(
     kode="fin-faktur-pemasok", label="Faktur pemasok", portal="finance", koleksi="rahaza_ap_invoices",
-    modul="fin-ap-hub", status_setuju=("sent", "approved"), kembali_ke="draft", label_kembali="draf",
+    modul="fin-ap-hub", status_setuju=("sent", "approved", "overdue"), kembali_ke="draft", label_kembali="draf",
     izin=FIN_IZIN, peran_lama=FIN_PERAN, hapus_field=GL_FIELD + ("gl_ap_account_code",),
     nama=lambda d: d.get("invoice_number") or d.get("number") or d.get("id") or "",
     waktu_setuju="gl_posted_at", hambatan=_hambatan_ap, balikkan=_balik_ap,

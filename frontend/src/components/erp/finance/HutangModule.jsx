@@ -76,7 +76,7 @@ export function barisFakturPemasok(i, hariIni = todayWIB()) {
   const dibayar = Number(i.paid_amount || 0);
   const sisa = Math.max(Number(i.balance ?? total - dibayar) || 0, 0);
   const status = st === 'draft' ? 'draf' : st === 'paid' ? 'lunas' : ['cancelled', 'void'].includes(st) ? 'batal'
-    : st === 'partial_paid' ? 'sebagian' : sisa <= 0.5 ? 'lunas' : 'belum_dibayar';
+    : sisa <= 0.5 ? 'lunas' : st === 'partial_paid' ? 'sebagian' : 'belum_dibayar';
   return {
     key: `ap-${i.id}`, src: 'ap', jenis: 'pemasok', status, nomor: i.invoice_number, pihak: i.vendor_name || '(tanpa nama)',
     ref: (i.po_numbers || []).join(', ') || (i.gr_numbers || []).join(', '), tanggal: i.issue_date, jatuhTempo: i.due_date,

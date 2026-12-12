@@ -133,5 +133,14 @@ def faktur_fields(body: dict) -> dict:
     return {"faktur_number": num, "faktur_date": tgl}
 
 
-def input_tax_treatment(profile: dict) -> str:
-    return TREAT_CREDIT if profile.get("pkp") else TREAT_CAPITALIZE
+def input_tax_treatment(profile: dict, on_date: Any = None) -> str:
+    """Perlakuan PPN masukan satu tagihan. PKP → dikreditkan; non-PKP → bagian harga beli.
+    13 Des 2026 (owner: "intinya ini bisa dikonfigurasi"): tanggal "PKP sejak" dihormati — tagihan bertanggal
+    SEBELUM pengukuhan PKP tetap kapitalisasi (PPN-nya belum boleh dikreditkan)."""
+    if not profile.get("pkp"):
+        return TREAT_CAPITALIZE
+    since = str(profile.get("pkp_since") or "")[:10]
+    tgl = str(on_date or "")[:10]
+    if since and tgl and tgl < since:
+        return TREAT_CAPITALIZE
+    return TREAT_CREDIT

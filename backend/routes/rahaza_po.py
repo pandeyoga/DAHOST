@@ -47,6 +47,33 @@ def _now(): return datetime.now(timezone.utc)
 PO_STATUSES = ["draft", "pending_approval", "approved", "partially_received", "fully_received", "rejected", "cancelled"]
 
 
+_PO_MANAGE_KEYS = ('purchasing.manage', 'proc.po.manage', 'warehouse.manage')
+_PO_MANAGE_LEGACY = ('manager_pengadaan', 'admin_pengadaan', 'purchasing', 'admin_gudang', 'manager', 'dept_head',
+                     'owner', 'admin', 'superadmin')
+
+
+def _can_manage_po(user: dict) -> bool:
+    """Versi boolean gerbang `_require_admin` (dipakai untuk penanda tombol)."""
+    from routes.shared import PORTAL_ACCESS, can_act, lolos_centang
+    roles = _PO_MANAGE_LEGACY + tuple(PORTAL_ACCESS.get('procurement', ()))
+    return can_act(user, *_PO_MANAGE_KEYS, legacy_roles=roles) or lolos_centang(user)
+
+
+def _baris_harga_nol(po: dict) -> list:
+    """Baris PO ber-qty yang harganya masih 0 (13 Des 2026, Fase 1: PO seperti ini tidak boleh diajukan/disetujui)."""
+    return [str(it.get("description") or it.get("material_code") or "baris tanpa nama")
+            for it in (po.get("items") or [])
+            if float(it.get("qty_ordered") or 0) > 0 and float(it.get("unit_cost") or 0) <= 0]
+
+
+def _tolak_harga_nol(po: dict, aksi: str) -> None:
+    nol = _baris_harga_nol(po)
+    if nol:
+        raise HTTPException(400, f"PO tidak bisa {aksi}: harga masih Rp0 untuk " + ", ".join(nol[:5])
+                                 + (f" (+{len(nol) - 5} baris lagi)" if len(nol) > 5 else "")
+                                 + ". Isi harganya dulu lewat tombol Ubah harga di detail PO.")
+
+
 async def _require_admin(request: Request):
     """Boleh MENGELOLA PO (buat / ubah / ajukan / batalkan / buat GR).
 
@@ -136,7 +163,10 @@ async def _po_flags(db, user, pos: list):
         if role in ("superadmin", "admin", "owner"):
             po["can_submit"] = po.get("status") in ("draft", "rejected")
         # 2026-11-06 (Tahap 2): harga baris PO yang sudah keluar dari draf hanya diubah Keuangan
-        po["can_edit_price"] = po.get("status") in PRICE_LOCKED_STATUSES and _is_finance(u)
+        # 13 Des 2026 (Fase 1): PO draf/ditolak belum punya layar ubah — harga barisnya diisi lewat tombol yang
+        # sama oleh pengelola PO (Pengadaan) atau Keuangan, supaya PO dari PR berharga Rp0 tidak macet.
+        po["can_edit_price"] = ((po.get("status") in ("draft", "rejected") and (_can_manage_po(u) or _is_finance(u)))
+                                or (po.get("status") in PRICE_LOCKED_STATUSES and _is_finance(u)))
     return pos
 
 
@@ -555,6 +585,19 @@ async def create_po(request: Request):
         raise HTTPException(400, "Minimal 1 item (material master atau item bebas).")
 
     nilai = _nilai_po(items, _ppn_po(body, {}, sup_fields.get("supplier_pkp")))
+    # 13 Des 2026 (Fase 1): klik ganda "Buat PO" pernah melahirkan 3 PO kembar dalam 24 detik. PO draf yang SAMA
+    # persis (pembuat, pemasok, baris) dalam 2 menit terakhir ditolak dan nomornya disebutkan.
+    sidik = sorted((str(i.get("material_id") or i.get("description") or ""), round(float(i.get("qty_ordered") or 0), 4),
+                    round(float(i.get("unit_cost") or 0), 6)) for i in items)
+    from datetime import timedelta as _td
+    async for _p in db.rahaza_purchase_orders.find(
+            {"created_by": user["id"], "status": "draft", "created_at": {"$gte": _now() - _td(minutes=2)},
+             "supplier_id": sup_fields.get("supplier_id"), "vendor_name": sup_fields.get("vendor_name")},
+            {"_id": 0, "po_number": 1, "items": 1}):
+        if sorted((str(i.get("material_id") or i.get("description") or ""), round(float(i.get("qty_ordered") or 0), 4),
+                   round(float(i.get("unit_cost") or 0), 6)) for i in (_p.get("items") or [])) == sidik:
+            raise HTTPException(409, f"PO yang sama persis baru saja dibuat ({_p.get('po_number')}). Buka PO itu dari "
+                                     "daftar; tidak perlu membuat lagi.")
     # 12 Nov 2026 (K-M2): pengaman Merchandiser — bahan yang (menurut BOM) hanya dipakai model lambat/mati wajib
     # beralasan (HTTP 428 + `alasan_merchandiser`). PO dari PR (`/requests/{id}/create-po`) sudah diperiksa di PR.
     from core import merchandiser as mc
@@ -657,18 +700,26 @@ async def change_po_line_price(po_id: str, item_id: str, request: Request):
     selalu memakai harga PO saat itu). Qty yang sudah diterima tetap bernilai harga lama — selisihnya dengan
     faktur pemasok masuk HPP saat faktur dijurnal (`core.purchase_costing`). Setiap perubahan tercatat di
     `price_changes` PO (siapa, kapan, harga lama → baru, alasan) dan log aktivitas."""
-    user = await _require_po_finance(request)
+    user = await require_auth(request)
     db = get_db()
     body = await request.json()
     reason = str(body.get("reason") or "").strip()
-    if not reason:
-        raise HTTPException(400, "Alasan perubahan harga wajib diisi (mis. hasil negosiasi ulang, salah ketik).")
     po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
     if not po:
         raise HTTPException(404, "PO tidak ditemukan.")
-    if po.get("status") in ("draft", "rejected"):
-        raise HTTPException(400, "PO masih draf — ubah harganya lewat Edit PO (Pengadaan).")
-    if po.get("status") not in PRICE_LOCKED_STATUSES:
+    draf = po.get("status") in ("draft", "rejected")
+    if draf:
+        # 13 Des 2026 (Fase 1): PO draf/ditolak — pengelola PO (Pengadaan) atau Keuangan mengisi harga hasil
+        # negosiasi; alasan tidak wajib karena PO belum diajukan.
+        if not (_can_manage_po(user) or _is_finance(user)):
+            raise HTTPException(403, "Akses ditolak: butuh izin mengelola Purchase Order.")
+        reason = reason or "Harga diisi saat PO masih draf"
+    else:
+        if not _is_finance(user):
+            raise HTTPException(403, "Harga baris PO yang sudah diajukan hanya bisa diubah Keuangan.")
+        if not reason:
+            raise HTTPException(400, "Alasan perubahan harga wajib diisi (mis. hasil negosiasi ulang, salah ketik).")
+    if not draf and po.get("status") not in PRICE_LOCKED_STATUSES:
         raise HTTPException(400, f"PO berstatus {po.get('status')} — harganya tidak bisa diubah lagi.")
     items = list(po.get("items") or [])
     idx = next((i for i, it in enumerate(items) if it.get("id") == item_id), None)
@@ -736,6 +787,22 @@ async def change_po_line_price(po_id: str, item_id: str, request: Request):
     return serialize_doc(out)
 
 
+async def _lepas_pr_dari_po(db, po: dict, user: dict, sebab: str) -> None:
+    """13 Des 2026 (Fase 1): PO dari PR dibatalkan/dihapus SEBELUM ada barang diterima → PR kembali "Disetujui"
+    (tautan PO dilepas) supaya bisa dibuatkan PO baru. Dulu PR macet di `in_procurement` selamanya."""
+    pr_id = po.get("from_pr_id")
+    if not pr_id or any(float(it.get("qty_received") or 0) > 0 for it in (po.get("items") or [])):
+        return
+    step = {"id": _uid(), "step": "po_dilepas", "stage": None, "actor_id": user.get("id"),
+            "actor_name": user.get("name", "") or user.get("email", ""), "actor_role": (user.get("role") or "").lower(),
+            "action": "po_released", "action_label": f"PO {po.get('po_number') or ''} {sebab} — PR bisa dibuatkan PO lagi",
+            "comment": "", "timestamp": _now().isoformat()}
+    await db.dewi_procurement_requests.update_one(
+        {"id": pr_id, "linked_po_id": po.get("id"), "status": "in_procurement"},
+        {"$set": {"status": "approved", "linked_po_id": None, "linked_po_number": None, "updated_at": _now()},
+         "$push": {"approval_steps": step}})
+
+
 @router.delete("/purchase-orders/{po_id}")
 async def delete_po(po_id: str, request: Request):
     """Delete draft PO."""
@@ -746,8 +813,16 @@ async def delete_po(po_id: str, request: Request):
         raise HTTPException(404, "PO tidak ditemukan.")
     if po.get("status") not in ("draft", "rejected"):
         raise HTTPException(400, "Hanya PO Draft/Rejected yang bisa dihapus.")
-    
-    await db.rahaza_purchase_orders.delete_one({"id": po_id})
+    # 13 Des 2026 (Fase 1): uang muka yang masih ada tidak boleh ikut hilang bersama PO-nya.
+    from core.uang_muka_pemasok import sisa_po
+    _sisa_um = await sisa_po(db, po_id)
+    if _sisa_um > 0.009:
+        raise HTTPException(409, f"PO ini masih punya uang muka Rp {_sisa_um:,.0f} di pemasok. Kembalikan atau batalkan "
+                                 "uang mukanya dulu di detail PO.")
+    res = await db.rahaza_purchase_orders.delete_one({"id": po_id, "status": po.get("status")})
+    if not res.deleted_count:
+        raise HTTPException(409, "PO ini baru saja diproses pengguna lain — muat ulang lalu periksa statusnya.")
+    await _lepas_pr_dari_po(db, po, user, "dihapus")
     await log_activity(user["id"], user.get("name", ""), "delete", "rahaza.po", po["po_number"])
     return {"status": "deleted"}
 
@@ -772,6 +847,7 @@ async def submit_po(po_id: str, request: Request):
         raise HTTPException(404, "PO tidak ditemukan.")
     if po.get("status") not in ("draft", "rejected"):
         raise HTTPException(400, f"Hanya PO Draft/Rejected yang bisa diajukan. Status: {po.get('status')}")
+    _tolak_harga_nol(po, "diajukan")
 
     cfg = await chain_config(db)
     # Rantai dihitung dari dokumen TANPA `approval_chain` lama supaya pengajuan
@@ -838,6 +914,7 @@ async def approve_po(po_id: str, request: Request):
     po, chain, ev, _cfg = await _po_ctx(db, po_id, user)
     if po.get("status") != "pending_approval":
         raise HTTPException(400, f"Hanya PO Menunggu Persetujuan yang bisa disetujui. Status: {po.get('status')}")
+    _tolak_harga_nol(po, "disetujui")
     if not ev["can_approve"]:
         raise HTTPException(403, ev["blocked_reason"]
                             or "Akses ditolak: Anda tidak berhak menyetujui PO ini.")
@@ -1014,6 +1091,7 @@ async def cancel_po(po_id: str, request: Request):
     )
     if not res.matched_count:
         raise HTTPException(409, "PO ini baru saja diproses pengguna lain — muat ulang lalu periksa statusnya.")
+    await _lepas_pr_dari_po(db, po, user, "dibatalkan")
     await log_activity(user["id"], user.get("name", ""), f"cancel:{reason}", "rahaza.po", po["po_number"])
     out = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
     await _enrich_po(db, out)
@@ -1231,6 +1309,12 @@ async def create_gr_from_po(po_id: str, request: Request):
         )
     if res["total_remaining"] <= 0:
         raise HTTPException(400, "Tidak ada qty tersisa untuk diterima.")
+    # 13 Des 2026 (Fase 1, owner: "bisa diklik terus lalu membuat GR baru terus-menerus"): satu PO hanya punya
+    # SATU penerimaan draf terbuka — klik berikutnya membuka draf yang sudah ada, tidak membuat GR baru.
+    ada = await db.warehouse_receiving.find_one(
+        {"po_id": po_id, "status": {"$in": ["draft", "processing"]}}, {"_id": 0}, sort=[("created_at", -1)])
+    if ada:
+        return {**serialize_doc(ada), "existing": True}
 
     # Build override map (material_id -> qty) if provided
     override_map: dict = {}

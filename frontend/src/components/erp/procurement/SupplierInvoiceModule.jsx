@@ -67,7 +67,8 @@ export function ApBadge({ status }) {
  * saat faktur dijurnal (bagian yang barangnya masih ada; sisanya 5-1900).
  */
 export function CreateInvoicePanel({ token, gr, onClose, onCreated }) {
-  const [taxPct, setTaxPct] = useState(0);
+  // 13 Des 2026 (Fase 1): bawaan = PPN di PO penerimaan ini (dulu selalu 0%).
+  const [taxPct, setTaxPct] = useState(() => Number(gr?.po_tax_pct ?? 0) || 0);
   const { profile: taxProfile } = useTaxProfile(token);
   const [invNo, setInvNo] = useState('');
   const [dueDate, setDueDate] = useState('');
@@ -264,7 +265,8 @@ export function CreateInvoicePanel({ token, gr, onClose, onCreated }) {
   );
 }
 
-const PAYABLE = ['sent', 'partial_paid'];
+// 13 Des 2026 (Fase 1 pengadaan): tagihan LEWAT JATUH TEMPO justru harus bisa dibayar.
+const PAYABLE = ['sent', 'partial_paid', 'overdue'];
 export const canPay = (inv) => PAYABLE.includes(inv?.status) && Number(inv?.balance ?? inv?.total ?? 0) > 0;
 
 export function PayInvoiceModal({ token, inv, onClose, onPaid }) {

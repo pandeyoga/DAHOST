@@ -170,6 +170,9 @@ def ar_remaining(inv: dict) -> float:
                - float(inv.get("paid_amount") or 0))
 
 
+AP_ROUNDING_TOLERANCE = 0.99   # selisih < Rp1 antara tagihan bersen dan pembayaran rupiah bulat
+
+
 def ap_payment_guard_and_update(gross: float) -> tuple:
     """Paket 1 (25 Nov 2026): SATU rumus sisa hutang untuk pembayaran AP: terutang = total − nota debit
     (`debit_note_amount`, dijaga modul Retur Pembelian dengan `$inc`; kosong = 0); sisa = terutang − dibayar
@@ -178,11 +181,13 @@ def ap_payment_guard_and_update(gross: float) -> tuple:
     Mengembalikan (ekspresi `$expr` penjaga, pipeline update) untuk find_one_and_update."""
     new_paid = {"$add": [{"$ifNull": ["$paid_amount", 0]}, gross]}
     owed = {"$subtract": [{"$ifNull": ["$total", 0]}, {"$ifNull": ["$debit_note_amount", 0]}]}
-    guard = {"$lte": [new_paid, {"$add": [owed, 0.01]}]}
+    # 13 Des 2026 (Fase 1 pengadaan): pembayaran selalu rupiah bulat, sedangkan tagihan lama dari penerimaan bisa
+    # bersen (PPN 2 desimal). Selisih di bawah Rp1 = pembulatan: boleh dibayar dibulatkan ke atas dan dianggap lunas.
+    guard = {"$lte": [new_paid, {"$add": [owed, AP_ROUNDING_TOLERANCE]}]}
     pipeline = [{"$set": {
         "paid_amount": {"$round": [new_paid, 0]},
         "balance": {"$max": [0, {"$round": [{"$subtract": [owed, new_paid]}, 0]}]},
-        "status": {"$cond": [{"$gte": [new_paid, {"$subtract": [owed, 0.01]}]}, "paid", "partial_paid"]},
+        "status": {"$cond": [{"$gte": [new_paid, {"$subtract": [owed, AP_ROUNDING_TOLERANCE]}]}, "paid", "partial_paid"]},
         "updated_at": _now(),
     }}]
     return guard, pipeline
@@ -1299,7 +1304,7 @@ async def create_ap(request: Request):
     await _validate_mapping_for_entity(db, "ap_invoice", ("credit_ap",) + (() if gl_debit_code else ("debit_expense_default",)),
                                        ent, "Faktur pemasok", extra=(gl_debit_code,) if gl_debit_code else ())
     from core.tax_status import get_tax_profile, input_tax_treatment
-    treatment = input_tax_treatment(await get_tax_profile(db, ent))  # non-PKP → PPN = bagian harga beli
+    treatment = input_tax_treatment(await get_tax_profile(db, ent), body.get("issue_date") or _today_iso())  # non-PKP → PPN = bagian harga beli
     invoice_number = await _gen_number(db, "rahaza_ap_invoices", "AP")
     doc = {
         "id": _uid(), "invoice_number": invoice_number,

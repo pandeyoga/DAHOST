@@ -194,6 +194,10 @@ async def grs_available_for_invoice(
         q['po_id'] = po_id
 
     grs = await db.warehouse_receiving.find(q, {'_id': 0}).sort('created_at', -1).limit(200).to_list(200)
+    # 13 Des 2026 (Fase 1): PPN bawaan faktur manual = PPN PO-nya (dulu selalu 0% → PPN pemasok PKP terlewat).
+    _po_ids = list({g.get('po_id') for g in grs if g.get('po_id')})
+    po_ppn = {p['id']: p.get('tax_pct') for p in await db.rahaza_purchase_orders.find(
+        {'id': {'$in': _po_ids}}, {'_id': 0, 'id': 1, 'tax_pct': 1}).to_list(len(_po_ids) + 1)} if _po_ids else {}
 
     out = []
     for gr in grs:
@@ -224,6 +228,7 @@ async def grs_available_for_invoice(
             'receipt_number': gr.get('receipt_number'),
             'po_id': gr.get('po_id'),
             'po_number': gr.get('po_number'),
+            'po_tax_pct': po_ppn.get(gr.get('po_id')),
             'supplier_name': gr.get('supplier_name'),
             'supplier_id': gr.get('supplier_id'),
             'supplier_code': gr.get('supplier_code'),
@@ -490,11 +495,13 @@ async def _create_ap_invoice_from_gr_locked(db, payload: CreateAPFromGRPayload, 
         raise HTTPException(400, 'Potongan faktur tidak boleh melebihi nilai barang.')
     tax_pct = float(payload.tax_pct or 0)
     # DPP PPN = nilai barang − potongan; ongkir dicatat terpisah tanpa PPN (lihat catatan Tahap 2)
-    tax_amount = round((subtotal - discount) * tax_pct / 100, 2)
-    total = round(subtotal - discount + freight + tax_amount, 2)
+    # 13 Des 2026 (Fase 1 pengadaan): PPN & total tagihan dibulatkan ke RUPIAH. Dulu 2 desimal (mis. PPN
+    # Rp366.666,63) sementara pembayaran selalu rupiah bulat → tagihan tidak pernah lunas / bayar penuh ditolak.
+    tax_amount = float(round((subtotal - discount) * tax_pct / 100))
+    total = float(round(subtotal - discount + freight + tax_amount))
     # 2026-11-03 (saklar PKP): non-PKP → PPN supplier tidak dapat dikreditkan = bagian harga beli.
     from core.tax_status import get_tax_profile, input_tax_treatment
-    treatment = input_tax_treatment(await get_tax_profile(db))
+    treatment = input_tax_treatment(await get_tax_profile(db), payload.issue_date or _today_iso())
 
     # Determine supplier linkage (SSOT master) + vendor_code dari PO bila ada
     vendor_code = ''

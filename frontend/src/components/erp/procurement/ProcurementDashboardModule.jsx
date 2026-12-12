@@ -152,7 +152,7 @@ export default function ProcurementDashboardModule({ token, onNavigate }) {
               <span aria-hidden="true">·</span>
             </>)}
             <span data-testid="proc-kpi-gr">Penerimaan barang <b className="tabular-nums text-foreground">{k.gr_received ?? 0}</b>
-              {' '}({k.gr_draft ?? 0} draf, {k.qc_pending ?? 0} belum QC)</span>
+              {' '}({k.gr_draft ?? 0} draf)</span>
             <span aria-hidden="true">·</span>
             <Button variant="link" size="sm" className="h-auto p-0" onClick={go('proc-suppliers')} disabled={!onNavigate}
               data-testid="proc-kpi-suppliers">
