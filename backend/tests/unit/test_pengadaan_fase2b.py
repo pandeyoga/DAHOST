@@ -134,7 +134,7 @@ def test_pr_bahan_wajib_barang_master_dan_baris_aset(monkeypatch):
     [it] = run(dp._norm_pr_items(db, [{"name": "Mesin jahit", "qty": 2, "item_type": "asset",
                                        "asset_category": "mesin", "estimated_price": 3_500_000}]))
     assert (it["item_type"], it["asset_category"], it["material_id"]) == ("asset", "mesin", None)
-    assert [t["value"] for t in dp.PROCUREMENT_REQUEST_TYPES if not t.get("lama")] == ["bahan", "bahan_pembantu", "asset"]
+    assert [t["value"] for t in dp.PROCUREMENT_REQUEST_TYPES if not t.get("lama")] == ["bahan", "bahan_pembantu", "asset", "service"]   # Fase 4: Jasa aktif lagi
 
 
 def test_baris_aset_ikut_ke_po():
