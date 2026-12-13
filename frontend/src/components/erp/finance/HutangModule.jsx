@@ -47,7 +47,8 @@ import { formatDateID, formatRupiah, formatRupiahShort } from '@/lib/format';
 import { todayWIB } from '@/lib/waktu';
 import { ambilPetunjukTab } from '../hubs/petunjukTab';
 import { RincianUmurKirim, UmurJatuhTempo, UmurKirim, hariTerlambat, jumlahPerKelompokKirim, teksJatuhTempo } from './umurTagihan';
-import PosisiCmt from './PosisiCmt';
+import PosisiCmt, { BayarCmtGabungan } from './PosisiCmt';
+import { confirmDialog } from '@/components/ui/confirm-dialog';
 
 const fmt = formatRupiah;
 /** Bentuk tampilan Hutang: daftar semua hutang · posisi per CMT (16 Nov 2026). */
@@ -57,7 +58,7 @@ export const TAMPILAN_HUTANG = [
 ];
 
 export const STATUS_HUTANG = {
-  terjadwal: { label: 'Terjadwal', tone: 'info' },
+  terjadwal: { label: 'Masih di penjahit', tone: 'info' },
   belum_difakturkan: { label: 'Belum difakturkan', tone: 'muted' },
   draf: { label: 'Belum disetujui', tone: 'muted' },
   belum_dibayar: { label: 'Belum dibayar', tone: 'warning' },
@@ -125,14 +126,83 @@ export function barisPenerimaan(g) {
   };
 }
 
-/** Semua baris Hutang dari empat sumber; jadwal tanpa sisa tidak ikut (seluruhnya sudah jadi tagihan). */
-export function susunHutang({ faktur = [], cmt = [], jadwal = [], penerimaan = [] }, hariIni = todayWIB()) {
-  return [
-    ...faktur.map((i) => barisFakturPemasok(i, hariIni)),
-    ...cmt.map((p) => barisTagihanCmt(p, hariIni)),
-    ...jadwal.filter((s) => Number(sisaJadwal(s) || 0) > 0.5).map(barisJadwalCmt),
-    ...penerimaan.map(barisPenerimaan),
-  ];
+/**
+ * 13 Des 2026 (owner: "membingungkan — PAY dan PO apa bedanya"): upah CMT jadi SATU baris per PO × penjahit.
+ * Dulu satu PO tampil sebagai baris "Terjadwal" (nomor PO, tanpa Bayar) + satu baris PAY-CMT per QC (nomor tagihan,
+ * "terlambat N hari"), dan tiap QC menambah baris baru. Kini angka dari posisi CMT (`core.posisi_cmt`, hitungan yang
+ * SAMA dengan tampilan Posisi per CMT & Bayar gabungan): lolos QC, dibayar, bisa dibayar, masih di penjahit.
+ * Tagihan per QC (PAY-CMT) hanya di Rincian.
+ */
+export function barisPoCmt(r, v, jadwalPer = {}, hariIni = todayWIB()) {
+  const tagihan = (v.tagihan || []).filter((t) => (r.tagihan_ids || []).includes(t.id));
+  const setorQc = Number(r.setor_qc || 0);
+  const dibayar = Number(r.dibayar || 0);
+  const tertagih = Math.max(setorQc - dibayar, 0);
+  const masih = Math.max(Number(r.belum_setor || 0), 0);
+  const status = tertagih > 0.5 ? (dibayar > 0.5 ? 'sebagian' : 'belum_dibayar') : masih > 0.5 ? 'terjadwal' : 'lunas';
+  const pihak = v.vendor_name || r.vendor_name || '(tanpa nama)';
+  const j = jadwalPer[`${r.po_id}|${r.vendor_id}`] || jadwalPer[`${r.po_number}|${pihak}`];
+  const pcsSetor = Number(r.pcs_setor || 0);
+  const pcsDiPenjahit = j ? Number(j.remaining_qty ?? 0) : Math.max(Number(r.qty_komitmen || 0) - pcsSetor, 0);
+  const terbuka = tagihan.filter((t) => Number(t.sisa) > 0.5).map((t) => t.tanggal).filter(Boolean).sort();
+  const ref = [setorQc > 0.5 && `Lolos QC ${pcsSetor.toLocaleString('id-ID')} pcs ${fmt(setorQc)}`,
+    dibayar > 0.5 && `dibayar ${fmt(dibayar)}`,
+    masih > 0.5 && `masih di penjahit ${pcsDiPenjahit ? `${pcsDiPenjahit.toLocaleString('id-ID')} pcs ` : ''}${fmt(masih)}`]
+    .filter(Boolean).join(' · ');
+  return {
+    key: `pocmt-${r.po_id || r.po_number}-${r.vendor_id || pihak}`, src: 'pocmt', jenis: 'cmt', status,
+    nomor: r.po_number || '—', pihak, ref, tanggal: j?.kirim_pertama || terbuka[0] || null, jatuhTempo: null,
+    total: Math.max(Number(r.komitmen || 0), setorQc), dibayar, sisa: tertagih + masih, tertagih, terjadwalSisa: masih,
+    boleh: Math.max(Number(r.boleh_dibayar || 0), 0), ditahan: Number(r.ditahan || 0), setorQc, pcsSetor, pcsDiPenjahit,
+    komitmen: Number(r.komitmen || 0), pcsKomitmen: Number(r.qty_komitmen || 0), entity: r.entity,
+    antarCv: tagihan.some((t) => t.antar_cv), perkiraan: r.jenis === 'perkiraan', vendorId: r.vendor_id || '',
+    belumDijurnal: tagihan.some((t) => !t.terjurnal && Number(t.nilai) > 0.5),
+    menungguBayar: terbuka[0] ? hariTerlambat(terbuka[0], hariIni) : null,
+    umurKirim: masih > 0.5 && j ? { hari: j.umur_kirim_hari ?? null, kelompok: j.umur_kirim || null } : null,
+    terlambat: null, raw: { ...r, vendor_name: pihak, tagihan },
+  };
+}
+
+/** Tagihan CMT yang sudah lunas & PO-nya tidak lagi di posisi → satu baris riwayat per PO × penjahit (pil Lunas). */
+export function barisPoCmtLunas(cmt = [], sudah = new Set()) {
+  const g = {};
+  cmt.forEach((p) => {
+    const r = barisTagihanCmt(p);
+    if (r.status !== 'lunas') return;
+    const po = (r.raw.po_numbers || [])[0] || '';
+    const k = `${po}|${r.pihak}`;
+    if (sudah.has(k)) return;
+    const x = g[k] || (g[k] = {
+      key: `pocmt-lunas-${k}`, src: 'pocmt', jenis: 'cmt', status: 'lunas', nomor: po || r.nomor, pihak: r.pihak, ref: '',
+      tanggal: r.tanggal, jatuhTempo: null, total: 0, dibayar: 0, sisa: 0, tertagih: 0, terjadwalSisa: 0, boleh: 0,
+      ditahan: 0, setorQc: 0, pcsSetor: 0, pcsDiPenjahit: 0, komitmen: 0, entity: r.entity, terlambat: null,
+      raw: { po_number: po, vendor_name: r.pihak, tagihan: [] },
+    });
+    x.total += r.total; x.dibayar += r.dibayar; x.setorQc += r.total; x.pcsSetor += Number(r.raw.total_pcs || 0);
+    x.ref = `Lolos QC ${x.pcsSetor.toLocaleString('id-ID')} pcs ${fmt(x.setorQc)} · lunas`;
+    x.raw.tagihan.push({ id: r.raw.id, nomor: r.nomor, tanggal: r.tanggal, nilai: r.total, dibayar: r.dibayar,
+      boleh_dibayar: 0, sisa: 0, pcs: Number(r.raw.total_pcs || 0), terjurnal: !!r.raw.gl_posted });
+  });
+  return Object.values(g);
+}
+
+/** Semua baris Hutang. Dengan `posisi` (daftar CMT dari /cmt-posisi): upah CMT satu baris per PO × penjahit; tanpa
+ *  `posisi` (gagal dimuat): cara lama — jadwal tanpa sisa tidak ikut (seluruhnya sudah jadi tagihan). */
+export function susunHutang({ faktur = [], cmt = [], jadwal = [], penerimaan = [], posisi }, hariIni = todayWIB()) {
+  let barisCmt;
+  if (Array.isArray(posisi)) {
+    const jadwalPer = {};
+    jadwal.forEach((s) => {
+      jadwalPer[`${s.po_id}|${s.vendor_id}`] = s;
+      jadwalPer[`${s.po_number}|${s.vendor_name}`] = s;
+    });
+    const aktif = posisi.flatMap((v) => (v.pos || []).map((r) => barisPoCmt(r, v, jadwalPer, hariIni)));
+    barisCmt = [...aktif, ...barisPoCmtLunas(cmt, new Set(aktif.map((r) => `${r.nomor}|${r.pihak}`)))];
+  } else {
+    barisCmt = [...cmt.map((p) => barisTagihanCmt(p, hariIni)),
+      ...jadwal.filter((s) => Number(sisaJadwal(s) || 0) > 0.5).map(barisJadwalCmt)];
+  }
+  return [...faktur.map((i) => barisFakturPemasok(i, hariIni)), ...barisCmt, ...penerimaan.map(barisPenerimaan)];
 }
 
 /** Belum lunas di atas (yang paling lama menunggu dulu), lalu yang sudah selesai (terbaru dulu). */
@@ -149,6 +219,7 @@ export function urutkanHutang(rows) {
 export function cocokStatus(r, status) {
   if (!status || status === 'terbuka') return TERBUKA.has(r.status);
   if (status === 'semua') return true;
+  if (status === 'terjadwal') return r.status === 'terjadwal' || Number(r.terjadwalSisa || 0) > 0.5;
   if (status === 'lewat') return TAGIHAN_TERBUKA.has(r.status) && Number(r.terlambat) > 0;
   return r.status === status;
 }
@@ -156,10 +227,13 @@ export function cocokStatus(r, status) {
 /** Ringkasan (mengikuti penyaring jenis / nama / cari, tidak mengikuti pil status). */
 export function ringkasHutang(rows) {
   const jumlah = (f) => rows.filter(f).reduce((t, r) => t + Number(r.sisa || 0), 0);
+  // baris PO × penjahit membawa dua bagian: tertagih (sudah lolos QC) & terjadwalSisa (masih di penjahit)
+  const tertagih = (r) => (r.tertagih != null ? Number(r.tertagih) : TAGIHAN_TERBUKA.has(r.status) ? Number(r.sisa || 0) : 0);
+  const dijadwal = (r) => (r.terjadwalSisa != null ? Number(r.terjadwalSisa) : r.status === 'terjadwal' ? Number(r.sisa || 0) : 0);
   return {
-    belumDibayar: jumlah((r) => TAGIHAN_TERBUKA.has(r.status)),
+    belumDibayar: rows.reduce((t, r) => t + (TERBUKA.has(r.status) ? tertagih(r) : 0), 0),
     lewat: jumlah((r) => TAGIHAN_TERBUKA.has(r.status) && Number(r.terlambat) > 0),
-    terjadwal: jumlah((r) => r.status === 'terjadwal'),
+    terjadwal: rows.reduce((t, r) => t + (TERBUKA.has(r.status) ? dijadwal(r) : 0), 0),
     belumDifakturkan: jumlah((r) => r.status === 'belum_difakturkan'),
     draf: jumlah((r) => r.status === 'draf'),
     totalTerbuka: jumlah((r) => TERBUKA.has(r.status)),
@@ -167,7 +241,7 @@ export function ringkasHutang(rows) {
       DA: jumlah((r) => TERBUKA.has(r.status) && r.entity === 'DA'),
       SMU: jumlah((r) => TERBUKA.has(r.status) && r.entity === 'SMU'),
     },
-    kirim: jumlahPerKelompokKirim(rows.filter((r) => r.status === 'terjadwal'), (r) => r.sisa),
+    kirim: jumlahPerKelompokKirim(rows.filter((r) => TERBUKA.has(r.status) && dijadwal(r) > 0.5), dijadwal),
     belumDijurnal: rows.filter((r) => r.belumDijurnal),
   };
 }
@@ -232,6 +306,82 @@ function RincianTagihanCmt({ row, bolehBayar, bolehJurnal, onClose, onPay, onPos
   );
 }
 
+/** Rincian satu PO × penjahit (13 Des 2026): angka ringkas + tagihan per QC (PAY-CMT) di bawahnya. */
+function RincianPoCmt({ row, manual, bolehBayar, bolehJurnal, onClose, onPay, onPost, onPosisi }) {
+  const tagihan = row.raw.tagihan || [];
+  const angka = [
+    ['Upah PO', row.komitmen > 0 ? `${fmt(row.komitmen)}${row.pcsKomitmen ? ` · ${row.pcsKomitmen.toLocaleString('id-ID')} pcs` : ''}` : '—'],
+    ['Lolos QC (jadi hutang)', `${fmt(row.setorQc)} · ${row.pcsSetor.toLocaleString('id-ID')} pcs`],
+    ['Sudah dibayar', fmt(row.dibayar)],
+    ['Bisa dibayar sekarang', fmt(row.boleh)],
+    ['Masih di penjahit', row.terjadwalSisa > 0.5 ? `${fmt(row.terjadwalSisa)}${row.pcsDiPenjahit ? ` · ${row.pcsDiPenjahit.toLocaleString('id-ID')} pcs` : ''}` : '—'],
+    ['Tertahan selisih', fmt(row.ditahan)],
+  ];
+  return (
+    <DetailPanel testId="hutang-rincian-pocmt" onClose={onClose} title={`Upah jahit ${row.nomor}`}
+      description={`${row.pihak}${row.entity ? ` · ${ownerLabel(row.entity)}` : ''}`}
+      actions={<>
+        <Button variant="link" onClick={() => onPosisi(row.pihak)} data-testid="hutang-rincian-pocmt-posisi">Lihat semua PO penjahit ini</Button>
+        {bolehBayar && row.boleh > 0.005 && (
+          <Button variant="success" onClick={() => onPay(row)} data-testid="hutang-rincian-pocmt-bayar"><HandCoins className="w-4 h-4" />Bayar</Button>
+        )}
+      </>}>
+      {manual && (
+        <Notice tone="warning" icon={AlertTriangle} testId="hutang-rincian-pocmt-manual">
+          {row.pihak} pernah dibayar {fmt(manual.jumlah)} lewat jurnal manual yang belum ditautkan ke tagihan. Tagihan di bawah
+          mungkin sudah dibayar — cocokkan dengan bukti transfer sebelum menekan Bayar.
+        </Notice>
+      )}
+      <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-3">
+        {angka.map(([l, v]) => (
+          <div key={l}><div className="text-xs text-muted-foreground">{l}</div><div className="font-medium tabular-nums">{v}</div></div>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Upah jadi hutang saat barang dari penjahit lolos QC; setiap QC mencatat satu tagihan (nomor PAY-CMT) di bawah ini.
+        Bagian yang masih di penjahit belum bisa dibayar.
+      </p>
+      <Table data-testid="hutang-rincian-pocmt-tagihan">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Tagihan per QC</TableHead>
+            <TableHead>Tanggal QC</TableHead>
+            <TableHead className="text-right">Pcs</TableHead>
+            <TableHead className="text-right">Nilai</TableHead>
+            <TableHead className="text-right">Dibayar</TableHead>
+            <TableHead className="text-right">Bisa dibayar</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {tagihan.length === 0 && (
+            <TableRow className="hover:bg-transparent">
+              <TableCell colSpan={7} className="p-0 [&>div]:py-6">
+                <EmptyState icon={Receipt} title="Belum ada barang yang lolos QC" description="Tagihan muncul saat barang dari penjahit lolos QC." />
+              </TableCell>
+            </TableRow>
+          )}
+          {tagihan.map((t) => (
+            <TableRow key={t.id}>
+              <TableCell className="whitespace-nowrap">{t.nomor}</TableCell>
+              <TableCell className="whitespace-nowrap">{t.tanggal ? formatDateID(t.tanggal) : '—'}</TableCell>
+              <TableCell className="text-right tabular-nums">{Number(t.pcs || 0).toLocaleString('id-ID')}</TableCell>
+              <TableCell className="text-right tabular-nums whitespace-nowrap">{fmt(t.nilai)}</TableCell>
+              <TableCell className="text-right tabular-nums whitespace-nowrap">{fmt(t.dibayar)}</TableCell>
+              <TableCell className="text-right tabular-nums whitespace-nowrap">{fmt(t.boleh_dibayar)}</TableCell>
+              <TableCell className="text-right">
+                {bolehJurnal && !t.terjurnal && Number(t.nilai) > 0.5 && (
+                  <Button size="sm" variant="outline" onClick={() => onPost({ raw: { id: t.id }, nomor: t.nomor })}>Jurnal</Button>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </DetailPanel>
+  );
+}
+
 // ─── Layar ─────────────────────────────────────────────────────────────────────
 export default function HutangModule({ token, initialStatus, hasPerm }) {
   const cv = useCvOr();
@@ -239,7 +389,8 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
   // 14 Nov 2026: Bayar / Jurnal mengikuti centang (server: gerbang modul), bukan kode peran keuangan.
   const bolehBayar = punyaCentang(hasPerm, CENTANG_BAYAR);
   const bolehJurnal = punyaCentang(hasPerm, CENTANG_JURNAL_CMT);
-  const [data, setData] = useState({ faktur: [], cmt: [], jadwal: [], penerimaan: [] });
+  const [data, setData] = useState({ faktur: [], cmt: [], jadwal: [], penerimaan: [], posisi: undefined, manual: null });
+  const [bayarPo, setBayarPo] = useState(null);   // 13 Des 2026: Bayar satu PO × penjahit (bayar gabungan CMT)
   const [loading, setLoading] = useState(true);
   const [gagal, setGagal] = useState([]);
   const [status, setStatus] = useState(() => initialStatus || PETUNJUK_TAB[ambilPetunjukTab('fin-ap-hub')] || 'terbuka');
@@ -260,9 +411,14 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
       ['cmt', 'tagihan CMT', '/api/production/cmt-billing?business_type=all', (d) => d?.items || []],
       ['jadwal', 'hutang CMT terjadwal', '/api/production/cmt-billing/schedules?perkiraan_internal=1', (d) => d?.items || []],
       ['penerimaan', 'penerimaan belum difakturkan', '/api/rahaza/grs/available-for-invoice', (d) => d?.items || []],
+      // 13 Des 2026: upah CMT satu baris per PO × penjahit (hitungan Posisi per CMT) + bayar manual yang belum tertaut
+      ['posisi', 'posisi upah CMT', '/api/dewi/maklon/finance/cmt-posisi', (d) => d?.vendors],
+      ['manual', 'pembayaran CMT lewat jurnal manual', '/api/dewi/maklon/finance/cmt-bayar-manual', (d) => d || null],
     ];
     const hasil = await Promise.all(sumber.map(async ([key, label, url, ambil]) => {
-      try { return [key, ambil(await apiGet(url)), null]; } catch (e) { return [key, [], `${label}: ${e?.message || e}`]; }
+      try { return [key, ambil(await apiGet(url)), null]; } catch (e) {
+        return [key, ['posisi', 'manual'].includes(key) ? undefined : [], `${label}: ${e?.message || e}`];
+      }
     }));
     setData(Object.fromEntries(hasil.map(([k, v]) => [k, v])));
     const err = hasil.map(([, , e]) => e).filter(Boolean);
@@ -288,7 +444,7 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
   useEffect(() => { setPage(1); }, [status, jenis, pihak, cari, setPage]);
 
   const pilStatus = [
-    { key: 'terbuka', label: 'Belum lunas' }, { key: 'terjadwal', label: 'Terjadwal' },
+    { key: 'terbuka', label: 'Belum lunas' }, { key: 'terjadwal', label: 'Masih di penjahit' },
     { key: 'belum_difakturkan', label: 'Belum difakturkan' }, { key: 'draf', label: 'Belum disetujui' },
     { key: 'belum_dibayar', label: 'Belum dibayar' }, { key: 'sebagian', label: 'Dibayar sebagian' },
     { key: 'lewat', label: 'Lewat jatuh tempo' }, { key: 'lunas', label: 'Lunas' }, { key: 'semua', label: 'Semua' },
@@ -300,7 +456,7 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
     { key: 'belum_dibayar', label: 'Belum dibayar', value: fmt(ringkas.belumDibayar), accent: ringkas.lewat > 0.5 ? 'danger' : 'default',
       sub: ringkas.lewat > 0.5 ? (Math.abs(ringkas.lewat - ringkas.belumDibayar) < 1 ? 'semua lewat jatuh tempo' : `${fmt(ringkas.lewat)} lewat jatuh tempo`) : undefined,
       subTone: 'danger', hint: 'Tagihan pemasok & CMT yang sudah jadi hutang dan bisa dibayar.' },
-    { key: 'terjadwal', label: 'Terjadwal (masih di CMT)', value: fmt(ringkas.terjadwal),
+    { key: 'terjadwal', label: 'Masih di penjahit', value: fmt(ringkas.terjadwal),
       sub: <RincianUmurKirim kirim={ringkas.kirim} format={formatRupiahShort} testId="hutang-umur-kirim" />,
       hint: 'Upah jahit barang yang masih di CMT; belum bisa dibayar. Jadi hutang saat barang lolos QC.' },
     ringkas.belumDifakturkan > 0.5 && { key: 'belum_difakturkan', label: 'Belum difakturkan', value: fmt(ringkas.belumDifakturkan),
@@ -338,6 +494,19 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
     ? CMT_PAYABLE.includes(r.raw.status) && r.sisa > 0
     : r.src === 'ap' && canPay(r.raw));
   const buka = (r) => (r.src === 'gr' ? setBuatFaktur(r.raw) : setRincian(r));
+  const manualVendor = (r) => (r.src === 'pocmt' && r.vendorId ? data.manual?.per_vendor?.[r.vendorId] : null) || null;
+  const bayarBarisPo = async (r) => {
+    const m = manualVendor(r);
+    if (m && !(await confirmDialog({
+      title: `Bayar ${r.pihak}?`,
+      body: `${r.pihak} pernah dibayar ${fmt(m.jumlah)} lewat jurnal manual yang belum ditautkan ke tagihan. Pastikan tagihan `
+        + `${r.nomor} memang belum dibayar (cek bukti transfer) supaya tidak dibayar dua kali.`,
+      confirmLabel: 'Sudah dicek, lanjut bayar',
+    }))) return;
+    setRincian(null);
+    setBayarPo({ vendor_id: r.vendorId, vendor_name: r.pihak,
+      tagihan: (r.raw.tagihan || []).filter((t) => Number(t.boleh_dibayar) > 0.005) });
+  };
 
   const kolom = 8;
   const detail = rincian && (
@@ -345,6 +514,10 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
       <InvoiceDetail inv={rincian.raw} token={token} onClose={() => setRincian(null)} onSend={setujui} sending={menyetujui}
         onPay={bolehBayar ? (inv) => { setRincian(null); setBayar(inv); } : null}
         onBatal={() => { setRincian(null); load(); }} onUbah={() => { setRincian(null); load(); }} />
+    ) : rincian.src === 'pocmt' ? (
+      <RincianPoCmt row={rincian} manual={manualVendor(rincian)} bolehBayar={bolehBayar} bolehJurnal={bolehJurnal}
+        onClose={() => setRincian(null)} onPost={jurnalCmt} onPay={bayarBarisPo}
+        onPosisi={(nama) => { setRincian(null); setCariCmt(nama || ''); setTampilan('cmt'); }} />
     ) : rincian.src === 'cmt' ? (
       <RincianTagihanCmt row={rincian} bolehBayar={bolehBayar} bolehJurnal={bolehJurnal} onClose={() => setRincian(null)} onPost={jurnalCmt}
         onPay={(r) => { setRincian(null); setBayar(r.raw); }}
@@ -413,9 +586,15 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
             ))}
           </div>
         )}
+        {Number(data.manual?.total || 0) > 0.5 && (
+          <Notice tone="warning" icon={AlertTriangle} title="Ada pembayaran CMT lewat jurnal manual" testId="hutang-bayar-manual">
+            {fmt(data.manual.total)} dibayar ke penjahit lewat jurnal manual dan belum ditautkan ke tagihan mana pun. Baris yang
+            bertanda "Ada bayar manual" mungkin sudah dibayar — cocokkan dengan bukti transfer sebelum menekan Bayar.
+          </Notice>
+        )}
         {ringkas.belumDijurnal.length > 0 && (
           <Notice tone="warning" icon={AlertTriangle} testId="hutang-belum-dijurnal">
-            {ringkas.belumDijurnal.length} tagihan CMT ({fmt(ringkas.belumDijurnal.reduce((t, r) => t + r.sisa, 0))}) belum
+            {ringkas.belumDijurnal.length} tagihan CMT ({fmt(ringkas.belumDijurnal.reduce((t, r) => t + Number(r.tertagih ?? r.sisa), 0))}) belum
             dijurnal sehingga belum masuk buku besar — tekan Jurnal di barisnya.
           </Notice>
         )}
@@ -462,6 +641,9 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
                       {r.perkiraan && <StatusBadge status="perkiraan" label="Perkiraan" tone="muted" testId={`hutang-perkiraan-${r.key}`} />}
                       {r.antarCv && <StatusBadge status="antar-cv" label="Antar CV" tone="info" />}
                       {r.belumDijurnal && <StatusBadge status="belum-dijurnal" label="Belum dijurnal" tone="warning" />}
+                      {manualVendor(r) && TERBUKA.has(r.status) && r.tertagih > 0.5 && (
+                        <StatusBadge status="bayar-manual" label="Ada bayar manual" tone="warning" testId={`hutang-manual-${r.key}`} />
+                      )}
                     </div>
                   </TableCell>
                   <TableCell>
@@ -470,18 +652,44 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
                       {[JENIS[r.jenis], gabungan && r.entity ? ownerLabel(r.entity) : null].filter(Boolean).join(' · ')}
                     </span>
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{r.ref || '—'}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {r.src === 'pocmt' ? (
+                      <div className="space-y-0.5" data-testid={`hutang-ref-${r.key}`}>
+                        {r.setorQc > 0.5 && (
+                          <div className="text-foreground">Lolos QC {r.pcsSetor.toLocaleString('id-ID')} pcs · {fmt(r.setorQc)}
+                            {r.dibayar > 0.5 && <span className="text-muted-foreground"> · dibayar {fmt(r.dibayar)}</span>}</div>
+                        )}
+                        {r.terjadwalSisa > 0.5 && (
+                          <div>Masih di penjahit{r.pcsDiPenjahit ? ` ${r.pcsDiPenjahit.toLocaleString('id-ID')} pcs` : ''} · {fmt(r.terjadwalSisa)}</div>
+                        )}
+                        {r.status === 'lunas' && <div>Lunas</div>}
+                      </div>
+                    ) : (r.ref || '—')}
+                  </TableCell>
                   <TableCell className="whitespace-nowrap">{r.tanggal ? formatDateID(r.tanggal) : '—'}</TableCell>
                   <TableCell>
-                    {r.status === 'terjadwal'
+                    {r.src === 'pocmt' ? (<>
+                      {r.tertagih > 0.5 && r.menungguBayar != null && (
+                        <span className="block text-xs" data-testid={`hutang-tunggu-${r.key}`}>menunggu dibayar {Math.max(r.menungguBayar, 0)} hari</span>
+                      )}
+                      {r.umurKirim && <UmurKirim hari={r.umurKirim.hari} kelompok={r.umurKirim.kelompok} testId={`hutang-umur-${r.key}`} />}
+                    </>) : r.status === 'terjadwal'
                       ? <UmurKirim hari={r.umurKirim?.hari} kelompok={r.umurKirim?.kelompok} testId={`hutang-umur-${r.key}`} />
                       : <UmurJatuhTempo hari={r.terlambat} testId={`hutang-umur-${r.key}`} />}
                   </TableCell>
                   <TableCell className="text-right tabular-nums whitespace-nowrap">
-                    <span className="font-medium" data-testid={`hutang-sisa-${r.key}`}>{fmt(r.sisa)}</span>
-                    {Math.abs(Number(r.total) - Number(r.sisa)) > 0.5 && (
-                      <span className="block text-xs text-muted-foreground">dari {fmt(r.total)}</span>
-                    )}
+                    {r.src === 'pocmt' ? (<>
+                      <span className="font-medium" data-testid={`hutang-sisa-${r.key}`}>{fmt(r.status === 'terjadwal' ? r.terjadwalSisa : r.tertagih)}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {r.status === 'terjadwal' ? 'belum bisa dibayar' : r.status === 'lunas' ? `dari ${fmt(r.total)}`
+                          : r.terjadwalSisa > 0.5 ? `+ ${fmt(r.terjadwalSisa)} masih di penjahit` : 'bisa dibayar'}
+                      </span>
+                    </>) : (<>
+                      <span className="font-medium" data-testid={`hutang-sisa-${r.key}`}>{fmt(r.sisa)}</span>
+                      {Math.abs(Number(r.total) - Number(r.sisa)) > 0.5 && (
+                        <span className="block text-xs text-muted-foreground">dari {fmt(r.total)}</span>
+                      )}
+                    </>)}
                   </TableCell>
                   <TableCell><StatusBadge status={r.status} label={STATUS_HUTANG[r.status]?.label} tone={STATUS_HUTANG[r.status]?.tone} /></TableCell>
                   <TableCell className="text-right whitespace-nowrap">
@@ -492,14 +700,17 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
                       {r.src === 'ap' && r.status === 'draf' && (
                         <Button size="sm" variant="outline" onClick={() => setRincian(r)} data-testid={`hutang-setujui-${r.key}`}>Setujui</Button>
                       )}
-                      {bolehJurnal && r.belumDijurnal && (
+                      {bolehJurnal && r.belumDijurnal && r.src !== 'pocmt' && (
                         <Button size="sm" variant="outline" onClick={() => jurnalCmt(r)} title="Catat tagihan CMT ini ke buku besar"
                           data-testid={`hutang-jurnal-${r.key}`}>Jurnal</Button>
                       )}
                       {bisaBayar(r) && (
                         <Button size="sm" variant="success" onClick={() => setBayar(r.raw)} data-testid={`hutang-bayar-${r.key}`}>Bayar</Button>
                       )}
-                      {r.src === 'jadwal' && (
+                      {r.src === 'pocmt' && bolehBayar && r.boleh > 0.005 && (
+                        <Button size="sm" variant="success" onClick={() => bayarBarisPo(r)} data-testid={`hutang-bayar-${r.key}`}>Bayar</Button>
+                      )}
+                      {(r.src === 'jadwal' || r.src === 'pocmt') && (
                         <Button size="sm" variant="outline" onClick={() => setRincian(r)} data-testid={`hutang-rincian-${r.key}`}>Rincian</Button>
                       )}
                     </div>
@@ -510,6 +721,10 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
           </Table>
         )}
       </GlassCard>
+
+      {bayarPo && (
+        <BayarCmtGabungan token={token} vendor={bayarPo} onClose={() => setBayarPo(null)} onDone={() => { setBayarPo(null); load(); }} />
+      )}
 
       {buatFaktur && (
         <CreateInvoicePanel key={buatFaktur.id} token={token} gr={buatFaktur} onClose={() => setBuatFaktur(null)}
