@@ -44,7 +44,9 @@ def _uid(): return str(uuid.uuid4())
 def _now(): return datetime.now(timezone.utc)
 
 
-PO_STATUSES = ["draft", "pending_approval", "approved", "partially_received", "fully_received", "rejected", "cancelled"]
+# 13 Des 2026 (Fase 2a): + "closed" = Ditutup — sisa tidak dikirim pemasok, yang sudah diterima tetap tercatat.
+PO_STATUSES = ["draft", "pending_approval", "approved", "partially_received", "fully_received", "closed", "rejected",
+               "cancelled"]
 
 
 _PO_MANAGE_KEYS = ('purchasing.manage', 'proc.po.manage', 'warehouse.manage')
@@ -394,7 +396,21 @@ def _termin_po(body: dict, cur: dict, sup: dict | None) -> dict:
     for kode in (isian, cur.get("payment_terms"), (sup or {}).get("payment_terms"), "net30"):
         kode = str(kode or "").strip().lower()
         if kode in PAYMENT_TERM_DAYS:
-            return {"payment_terms": kode, "payment_term_days": PAYMENT_TERM_DAYS[kode]}
+            out = {"payment_terms": kode, "payment_term_days": PAYMENT_TERM_DAYS[kode]}
+            if kode == "dp":
+                # 13 Des 2026 (Fase 2a): DP x% di muka, sisa tempo N hari setelah barang diterima
+                try:
+                    pct = float(body.get("dp_pct") if body.get("dp_pct") not in (None, "") else (cur.get("dp_pct") or 50))
+                    hari = int(body.get("payment_term_days") if body.get("payment_term_days") not in (None, "")
+                               else (cur.get("payment_term_days") or PAYMENT_TERM_DAYS[kode]))
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "Persen DP dan hari tempo harus angka.")
+                if not 0 < pct < 100:
+                    raise HTTPException(400, "Persen DP harus di antara 1 dan 99.")
+                if not 0 <= hari <= 180:
+                    raise HTTPException(400, "Hari tempo sisa pembayaran harus 0–180.")
+                out.update({"dp_pct": round(pct, 2), "payment_term_days": hari})
+            return out
     return {"payment_terms": "net30", "payment_term_days": 30}
 
 
@@ -411,6 +427,22 @@ def _ppn_po(body: dict, cur: dict, supplier_pkp) -> float:
     if cur.get("tax_pct") is not None:
         return float(cur["tax_pct"])
     return PPN_STANDAR if supplier_pkp else 0.0
+
+
+async def _lokasi_kirim(db, body: dict, cur: dict | None = None) -> dict:
+    """13 Des 2026 (Fase 2a, owner: "kenapa mengisi lagi alamat?"): yang dipilih di PO adalah GUDANG/LOKASI tujuan
+    kiriman (dari daftar lokasi stok), bukan alamat pemasok yang diketik ulang. Dipakai juga sebagai lokasi bawaan
+    penerimaan barang."""
+    lid = str((body or {}).get("lokasi_kirim_id") or "").strip()
+    if not lid:
+        cur = cur or {}
+        return {k: cur.get(k) for k in ("lokasi_kirim_id", "lokasi_kirim_name") if cur.get(k)}
+    from core import location_resolver
+    lok = next((x for x in await location_resolver.list_storage_locations(db) if str(x.get("id")) == lid), None)
+    if not lok:
+        raise HTTPException(400, "Lokasi kirim tidak dikenal — pilih dari daftar gudang/lokasi.")
+    nama = " - ".join(x for x in (lok.get("code"), lok.get("name")) if x) or lid
+    return {"lokasi_kirim_id": lid, "lokasi_kirim_name": nama}
 
 
 def _nilai_po(items: list, tax_pct: float) -> dict:
@@ -535,6 +567,11 @@ async def list_pos(
                                         for i in (po.get("items") or [])) * 100), 2
         ) if sum(float(i.get("qty_ordered") or 0) for i in (po.get("items") or [])) else 0.0
 
+    # 13 Des 2026 (Fase 2a): dua jalur — Penerimaan & Pembayaran — dihitung dengan dua kueri untuk semua baris.
+    from core import pengadaan_alur as alur
+    _jalur = await alur.jalur_banyak(db, rows)
+    for po in rows:
+        po["jalur"] = _jalur.get(po.get("id"))
     # Flag izin dari SERVER (SSOT). Tabel PO dulu merender Setujui/Tolak untuk
     # SIAPA PUN yang login lalu backend membalas 403 — tombol yang tampak bisa
     # dipakai tapi selalu gagal.
@@ -556,6 +593,8 @@ async def get_po(po_id: str, request: Request):
     if not po:
         raise HTTPException(404, "PO tidak ditemukan.")
     await _enrich_po(db, po)
+    from core import pengadaan_alur as alur
+    po["jalur"] = (await alur.jalur_banyak(db, [po])).get(po_id)
     # Flag izin dari SERVER (SSOT) supaya UI tidak menebak dari status/peran.
     from auth import require_auth as _ra
     await _po_flags(db, await _ra(request), [po])
@@ -610,6 +649,7 @@ async def create_po(request: Request):
         **sup_fields,
         "po_date": body.get("po_date") or today_wib().isoformat(),
         "expected_delivery_date": body.get("expected_delivery_date") or None,
+        **(await _lokasi_kirim(db, body)),
         "items": items,
         **nilai,
         "status": "draft",
@@ -653,6 +693,8 @@ async def update_po(po_id: str, request: Request):
         upd["po_date"] = body["po_date"]
     if "expected_delivery_date" in body:
         upd["expected_delivery_date"] = body["expected_delivery_date"]
+    if "lokasi_kirim_id" in body:
+        upd.update(await _lokasi_kirim(db, body, po))
     if "notes" in body:
         upd["notes"] = body["notes"]
     if "payment_terms" in body and "supplier_id" not in body and "vendor_name" not in body:
@@ -788,19 +830,10 @@ async def change_po_line_price(po_id: str, item_id: str, request: Request):
 
 
 async def _lepas_pr_dari_po(db, po: dict, user: dict, sebab: str) -> None:
-    """13 Des 2026 (Fase 1): PO dari PR dibatalkan/dihapus SEBELUM ada barang diterima → PR kembali "Disetujui"
-    (tautan PO dilepas) supaya bisa dibuatkan PO baru. Dulu PR macet di `in_procurement` selamanya."""
-    pr_id = po.get("from_pr_id")
-    if not pr_id or any(float(it.get("qty_received") or 0) > 0 for it in (po.get("items") or [])):
-        return
-    step = {"id": _uid(), "step": "po_dilepas", "stage": None, "actor_id": user.get("id"),
-            "actor_name": user.get("name", "") or user.get("email", ""), "actor_role": (user.get("role") or "").lower(),
-            "action": "po_released", "action_label": f"PO {po.get('po_number') or ''} {sebab} — PR bisa dibuatkan PO lagi",
-            "comment": "", "timestamp": _now().isoformat()}
-    await db.dewi_procurement_requests.update_one(
-        {"id": pr_id, "linked_po_id": po.get("id"), "status": "in_procurement"},
-        {"$set": {"status": "approved", "linked_po_id": None, "linked_po_number": None, "updated_at": _now()},
-         "$push": {"approval_steps": step}})
+    """PO dari PR dibatalkan/dihapus/ditutup → qty yang belum diterima kembali "belum dipesan" di PR-nya dan status
+    PR disinkronkan (Fase 1: PR tidak macet; Fase 2a: PR boleh punya beberapa PO)."""
+    from core import pengadaan_alur as alur
+    await alur.kembalikan_sisa_ke_pr(db, po, sebab, user)
 
 
 @router.delete("/purchase-orders/{po_id}")
@@ -1098,6 +1131,45 @@ async def cancel_po(po_id: str, request: Request):
     return serialize_doc(out)
 
 
+@router.post("/purchase-orders/{po_id}/close")
+async def close_po(po_id: str, request: Request):
+    """13 Des 2026 (Fase 2a, owner: "ada Tutup PO"): pemasok tidak mengirim sisa barang → PO DITUTUP.
+    Yang sudah diterima tetap tercatat (laporan belanja, tagihan, HPP); sisa qty dibatalkan, tidak ditagih, dan
+    kembali "belum dipesan" di PR asalnya. Penerimaan draf yang belum dikonfirmasi ikut dihapus.
+    Body: {reason (wajib)}."""
+    user = await _require_admin(request)
+    db = get_db()
+    body = await request.json()
+    reason = str(body.get("reason") or "").strip()
+    if len(reason) < 5:
+        raise HTTPException(400, "Alasan menutup PO wajib diisi (mis. pemasok tidak sanggup mengirim sisa).")
+    po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
+    if not po:
+        raise HTTPException(404, "PO tidak ditemukan.")
+    if po.get("status") != "partially_received":
+        raise HTTPException(400, "Tutup PO hanya untuk PO yang sudah diterima sebagian. PO yang belum menerima "
+                                 "barang apa pun dibatalkan saja (Batalkan PO).")
+    from core.uang_muka_pemasok import sisa_po
+    _sisa_um = await sisa_po(db, po_id)
+    if _sisa_um > 0.009:
+        raise HTTPException(409, f"PO ini masih punya uang muka Rp {_sisa_um:,.0f} yang belum terpakai tagihan. "
+                                 "Kembalikan sisa uang mukanya dulu di detail PO, baru tutup PO.")
+    res = await db.rahaza_purchase_orders.update_one(
+        {"id": po_id, "status": "partially_received"},
+        {"$set": {"status": "closed", "closed_at": _now(), "closed_by": user["id"],
+                  "closed_by_name": user.get("name", ""), "closed_reason": reason, "updated_at": _now()}})
+    if not res.matched_count:
+        raise HTTPException(409, "PO ini baru saja diproses pengguna lain — muat ulang lalu periksa statusnya.")
+    # penerimaan draf yang belum mencatat barang apa pun tidak berarti lagi
+    hapus = await db.warehouse_receiving.delete_many({"po_id": po_id, "status": "draft"})
+    await _lepas_pr_dari_po(db, po, user, "ditutup")
+    await log_activity(user["id"], user.get("name", ""), f"close:{reason}", "rahaza.po", po["po_number"])
+    out = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
+    await _enrich_po(db, out)
+    out["penerimaan_draf_dihapus"] = hapus.deleted_count
+    return serialize_doc(out)
+
+
 # ── Update PO received qty (called from warehouse GR) ────────────────────────
 
 async def update_po_received_qty(db, po_id: str, items_received: list):
@@ -1114,6 +1186,9 @@ async def update_po_received_qty(db, po_id: str, items_received: list):
     """
     for _attempt in range(5):
         if await _update_po_received_qty_once(db, po_id, items_received):
+            # 13 Des 2026 (Fase 2a): status PR asal mengikuti penerimaan PO
+            from core import pengadaan_alur as alur
+            await alur.sinkron_pr_dari_po(db, [po_id])
             return
     log.error(f"PO {po_id}: qty diterima gagal ditulis — bentrok terus dengan perubahan lain")
     raise RuntimeError(f"PO {po_id}: qty diterima gagal ditulis karena bentrok dengan perubahan lain.")
@@ -1368,8 +1443,9 @@ async def create_gr_from_po(po_id: str, request: Request):
     receipt_number = await gen_prefixed_number(db, "warehouse_receiving", "receipt_number",
                                                "GR-", 5)
 
-    location_id = body.get("location_id", "")
-    location_name = body.get("location_name", "")
+    # 13 Des 2026 (Fase 2a): bawaan = lokasi kirim yang dipilih di PO
+    location_id = body.get("location_id") or po.get("lokasi_kirim_id") or ""
+    location_name = body.get("location_name") or po.get("lokasi_kirim_name") or ""
     receipt = {
         "id": _uid(),
         "receipt_number": receipt_number,

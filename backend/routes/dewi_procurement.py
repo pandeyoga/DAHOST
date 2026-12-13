@@ -265,7 +265,9 @@ STATUS_FLOW = {
     "dept_approved":    ["finance_approved", "rejected"],
     "finance_approved": ["approved"],
     "approved":         ["in_procurement", "completed"],
-    "in_procurement":   ["completed"],
+    "in_procurement":   ["partially_received", "received", "approved", "completed"],
+    "partially_received": ["received", "completed"],
+    "received":         ["completed"],
     "rejected":         [],
     "completed":        [],
     "cancelled":        [],
@@ -277,7 +279,9 @@ STATUS_LABELS = {
     "dept_approved":    "Menunggu Persetujuan Finance",
     "finance_approved": "Menunggu Final Approval",
     "approved":         "Disetujui",
-    "in_procurement":   "Sedang Pengadaan",
+    "in_procurement":   "Dipesan",
+    "partially_received": "Diterima sebagian",
+    "received":         "Diterima",
     "completed":        "Selesai",
     "rejected":         "Ditolak",
     "cancelled":        "Dibatalkan",
@@ -943,13 +947,13 @@ async def complete_request(req_id: str, request: Request):
     req = await db.dewi_procurement_requests.find_one({"id": req_id})
     if not req:
         raise HTTPException(404, "Request tidak ditemukan.")
-    if req["status"] not in ("approved", "in_procurement"):
-        raise HTTPException(400, "Request harus berstatus approved atau in_procurement.")
+    if req["status"] not in ("approved", "in_procurement", "partially_received", "received"):
+        raise HTTPException(400, "Hanya PR yang sudah disetujui/dipesan/diterima yang bisa ditandai selesai.")
     body = await request.json()
     linked_asset_ids = body.get("linked_asset_ids", [])
     from core import doc_lock
     res = await db.dewi_procurement_requests.update_one(
-        {"id": req_id, "status": {"$in": ["approved", "in_procurement"]},   # 2026-11-06 (pola P9)
+        {"id": req_id, "status": {"$in": ["approved", "in_procurement", "partially_received", "received"]},
          **doc_lock.lock_free("po_lock")},
         {"$set": {"status": "completed", "linked_asset_ids": linked_asset_ids, "updated_at": _now()}}
     )
@@ -1129,62 +1133,103 @@ async def create_po_from_pr(req_id: str, request: Request):
 
 
 async def _create_po_from_pr_locked(db, req_id: str, request: Request, user: dict):
-    pr = await db.dewi_procurement_requests.find_one({"id": req_id})
+    """13 Des 2026 (Fase 2a, keputusan owner — analisis alur PR–PO §9):
+      * HARGA AKTUAL wajib diisi per baris (perkiraan PR hanya pembanding);
+      * satu PR boleh dipecah ke beberapa PO — hanya baris/qty yang dipilih ikut, sisanya tetap bisa dipesan;
+      * PO ≤ nilai PR + 5% → langsung DISETUJUI (PR-nya sudah melewati persetujuan); bila lebih, hanya
+        KELEBIHANNYA yang diajukan sesuai batas nilai (termasuk PPN);
+      * data pemasok (kontak, alamat, PKP, termin bawaan) dari master — tidak diketik ulang; yang dipilih adalah
+        lokasi kirim, cara bayar (tempo/COD/bayar di muka/DP), dan PPN.
+    Body: {supplier_id, lokasi_kirim_id, payment_terms, dp_pct?, payment_term_days?, tax_pct?,
+           expected_delivery_date?, notes?, items: [{item_id, qty, unit_cost}]}  (qty & harga per satuan baris PR).
+    Kompatibilitas: `items_override` lama = semua baris yang masih bisa dipesan."""
+    from core import pengadaan_alur as alur
+    from core.pr_approval import (PO_STAGE_ROLES, chain_config, notify_stage_approvers)
+    from routes.rahaza_po import (
+        _norm_po_items as _po_items, _resolve_supplier as _po_supplier,
+        _gen_po_number as _po_number, _enrich_po as _po_enrich, _lokasi_kirim,
+    )
+    pr = await db.dewi_procurement_requests.find_one({"id": req_id}, {"_id": 0})
     if not pr:
         raise HTTPException(404, "PR tidak ditemukan.")
-    if pr["status"] != "approved":
-        raise HTTPException(400, f"PR harus berstatus 'approved' untuk dibuat PO. Status saat ini: {pr['status']}")
-    if pr.get("linked_po_id"):
+    if pr["status"] not in ("approved", "in_procurement", "partially_received"):
+        raise HTTPException(400, f"PO hanya bisa dibuat dari PR yang sudah disetujui. Status saat ini: {pr['status']}")
+    if not alur.pr_masih_bisa_dipesan(pr):
+        raise HTTPException(400, "Semua barang di PR ini sudah dipesan — tidak ada sisa untuk PO baru.")
+    if pr.get("linked_po_id") and not any(it.get("qty_dipesan") is not None for it in (pr.get("items") or [])):
+        # PR lama (sebelum Fase 2a): satu PR = satu PO
         raise HTTPException(400, f"PR ini sudah memiliki PO terhubung: {pr.get('linked_po_number', pr['linked_po_id'])}")
 
     body = await request.json()
+    if not (body.get("supplier_id") or "").strip():
+        raise HTTPException(400, "Pilih pemasok dari Master Pemasok.")
+    sup_fields = await _po_supplier(db, {k: body.get(k) for k in (
+        "supplier_id", "payment_terms", "dp_pct", "payment_term_days") if body.get(k) not in (None, "")})
+    if not sup_fields.get("supplier_id"):
+        raise HTTPException(400, "Pemasok tidak ditemukan di Master Pemasok.")
 
-    # Import di dalam fungsi: hindari siklus impor antar modul route.
-    from routes.rahaza_po import (
-        _norm_po_items as _po_items, _resolve_supplier as _po_supplier,
-        _gen_po_number as _po_number, _enrich_po as _po_enrich,
-    )
+    pr_items = {it.get("id"): it for it in (pr.get("items") or [])}
+    pilihan = body.get("items")
+    if not isinstance(pilihan, list):
+        ov = {o.get("item_id"): o for o in (body.get("items_override") or []) if isinstance(o, dict)}
+        pilihan = [{"item_id": it.get("id"), "qty": (ov.get(it.get("id")) or {}).get("qty", alur.sisa_baris_pr(it)),
+                    "unit_cost": (ov.get(it.get("id")) or {}).get("unit_cost", it.get("estimated_price"))}
+                   for it in (pr.get("items") or []) if alur.sisa_baris_pr(it) > alur.EPS]
 
-    sup_fields = await _po_supplier(db, body)
-    if not sup_fields.get("supplier_id") and not sup_fields.get("vendor_name"):
-        raise HTTPException(400, "supplier_id (Master Supplier) atau vendor_name wajib diisi.")
-
-    override = {}
-    for ov in (body.get("items_override") or []):
-        if isinstance(ov, dict) and ov.get("item_id"):
-            override[ov["item_id"]] = ov
-
-    raw_items = []
-    for it in (pr.get("items") or []):
-        ov = override.get(it.get("id")) or {}
+    raw_items, meta, galat = [], [], []
+    for row in pilihan:
+        it = pr_items.get((row or {}).get("item_id"))
+        if not it:
+            raise HTTPException(400, "Baris PR tidak ditemukan — muat ulang PR.")
+        nama = it.get("name") or it.get("material_code") or "baris"
+        try:
+            qty = float(row.get("qty") or 0)
+            harga = float(row.get("unit_cost") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"Qty dan harga {nama} harus angka.")
+        if qty <= 0:
+            continue
+        sisa = alur.sisa_baris_pr(it)
+        if qty - sisa > 1e-6:
+            galat.append(f"{nama}: qty {qty:g} melebihi sisa PR {sisa:g} {it.get('uom') or it.get('unit') or ''}")
+            continue
+        if harga <= 0:
+            galat.append(f"{nama}: harga aktual belum diisi")
+            continue
         raw_items.append({
-            "material_id": it.get("material_id") or None,
-            "description": it.get("name", ""),
-            "specification": it.get("specification", ""),
-            "uom": ov.get("uom") or it.get("uom") or it.get("unit") or "pcs",
-            "qty_input": float(ov.get("qty") if ov.get("qty") not in (None, "")
-                               else it.get("qty", 1)),
-            "unit_cost_input": float(ov.get("unit_cost") if ov.get("unit_cost") not in (None, "")
-                                     else it.get("estimated_price", 0)),
-            "notes": it.get("notes", ""),
+            "material_id": it.get("material_id") or None, "description": nama,
+            "specification": it.get("specification", ""), "uom": it.get("uom") or it.get("unit") or "pcs",
+            "qty_input": qty, "unit_cost_input": harga, "notes": it.get("notes", ""),
         })
+        meta.append({"pr_item_id": it.get("id"), "pr_qty": qty})
+    if galat:
+        raise HTTPException(400, "PO belum bisa dibuat: " + "; ".join(galat[:6]) + ".")
+    if not raw_items:
+        raise HTTPException(400, "Pilih minimal satu barang dengan qty dan harga aktual.")
     po_items = await _po_items(db, raw_items)
-    if not po_items:
-        raise HTTPException(400, "PR tidak punya item yang bisa dijadikan PO.")
+    if len(po_items) != len(meta):
+        raise HTTPException(400, "Sebagian baris PR tidak bisa dijadikan PO (qty 0 atau satuan tidak dikenal).")
+    for it, m in zip(po_items, meta):
+        it.update(m)
 
-    po_number = await _po_number(db)
-    po_total = round(sum(float(i["qty_ordered"]) * float(i["unit_cost"])
-                         for i in po_items), 2)
-    pr_total = round(float(pr.get("total_estimated") or 0), 2)
-    # ── LUBANG YANG DITUTUP 2026-08-07 ──────────────────────────────────────
-    # `items_override` boleh mengubah qty DAN unit_cost tanpa batas, sehingga PR
-    # Rp 800.000 yang sudah disetujui bisa diterbitkan menjadi PO Rp 800.000.000
-    # ke supplier — uang yang dikomitmenkan jauh melebihi yang pernah disetujui.
-    # Sekarang selisihnya DICATAT di dokumen; `core.pr_approval.po_chain()`
-    # memakai penanda ini untuk MEMAKSA rantai persetujuan PENUH (bukan 1 tahap),
-    # dan kotak persetujuan menampilkan peringatannya ke approver.
-    # Toleransi 0,5% mengikuti ambang varians 3-Way Match (pembulatan satuan).
-    exceeds = po_total > pr_total * 1.005 if pr_total > 0 else po_total > 0
+    nilai = _po_nilai_ppn(po_items, body, sup_fields)
+    nilai_pr = alur.nilai_pr_untuk_po(pr_items, po_items)
+    cfg = await chain_config(db)
+    kep = alur.keputusan_persetujuan(nilai_pr, nilai["total_value"], nilai["tax_pct"], cfg)
+    now = _now()
+    actor = {"actor_id": user["id"], "actor_name": user.get("name", "") or user.get("email", ""),
+             "actor_role": (user.get("role") or "").lower(), "timestamp": now.isoformat(), "comment": ""}
+    if kep["otomatis"]:
+        status = "approved"
+        steps = [{"id": _uid(), "step": "auto", "stage": None, **actor, "action": "approved",
+                  "action_label": (f"Disetujui otomatis — nilai ≤ PR {pr.get('request_number', '')} + "
+                                   f"{int(alur.TOLERANSI_PR * 100)}% (PR sudah disetujui)")}]
+    else:
+        status = "pending_approval"
+        steps = [{"id": _uid(), "step": "submit", "stage": None, **actor, "action": "submitted",
+                  "action_label": (f"Diajukan otomatis — melebihi PR {pr.get('request_number', '')} sebesar "
+                                   f"Rp {kep['kelebihan']:,.0f}".replace(",", "."))}]
+    po_number = await _po_number(db, (body.get("po_number") or "").strip())
     po_doc = {
         "id": _uid(),
         "po_number": po_number,
@@ -1193,44 +1238,52 @@ async def _create_po_from_pr_locked(db, req_id: str, request: Request, user: dic
         **sup_fields,
         "po_date": today_wib().isoformat(),
         "expected_delivery_date": body.get("expected_delivery_date") or pr.get("needed_by") or None,
+        **(await _lokasi_kirim(db, body)),
         "items": po_items,
-        # 27 Nov 2026: termin (dari _resolve_supplier) & PPN ditentukan di PO — bawaan dari master pemasok
-        **_po_nilai_ppn(po_items, body, sup_fields),
-        "status": "draft",
-        "notes": (body.get("notes") or "").strip() or f"Dibuat dari PR {pr.get('request_number','')}",
-        # Jejak perbandingan nilai: dipakai memaksa rantai persetujuan penuh
-        # dan menampilkan peringatan ke approver di kotak persetujuan.
-        "pr_approved_value": pr_total,
-        "exceeds_pr_value": bool(exceeds),
+        **nilai,
+        "status": status,
+        "notes": (body.get("notes") or "").strip() or f"Dibuat dari PR {pr.get('request_number', '')}",
+        "pr_approved_value": nilai_pr,
+        "pr_excess_value": kep["kelebihan"],
+        "exceeds_pr_value": not kep["otomatis"],
         "approval_flow_key": "value_based",
-        "approval_steps": [],
-        "approval_chain": [],
-        "current_approver_stage": None,
+        "approval_steps": steps,
+        "approval_chain": kep["rantai"],
+        "current_approver_stage": (kep["rantai"][0] if kep["rantai"] else None),
         "requested_by": user["id"],
-        # CATATAN SENGAJA: `department` TIDAK diisi untuk PO. Aturan departemen di
-        # `eval_approval` hanya berlaku bila dokumen DAN user punya departemen;
-        # kalau PO mewarisi departemen PR (mis. "Gudang"), maka `admin_pengadaan`
-        # (departemen Pengadaan) justru TERBLOKIR menyetujui PO pengadaan.
-        # Departemen asal disimpan hanya untuk INFORMASI.
+        # `department` sengaja tidak diisi (lihat catatan aturan departemen di eval_approval); asal untuk informasi.
         "source_department": (pr.get("department") or "").strip(),
         "approvals": [],
         "created_by": user["id"],
         "created_by_name": user.get("name", ""),
-        "created_at": _now(),
-        "updated_at": _now(),
+        "created_at": now,
+        "updated_at": now,
     }
+    if kep["otomatis"]:
+        po_doc.update({"approved_at": now, "approved_by": "otomatis-dari-pr", "auto_approved_from_pr": True})
+    else:
+        po_doc.update({"submitted_at": now, "submitted_by": user["id"], "approval_thresholds": dict(cfg)})
     await db.rahaza_purchase_orders.insert_one(po_doc)
 
-    # Update PR: set in_procurement + link
+    # PR: qty per baris tercatat sudah dipesan; status mengikuti PO-nya
+    dipesan = {m["pr_item_id"]: m["pr_qty"] for m in meta}
+    items = []
+    for it in pr.get("items") or []:
+        it = dict(it)
+        it["qty_dipesan"] = round(float(it.get("qty_dipesan") or 0) + dipesan.get(it.get("id"), 0.0), 6)
+        items.append(it)
     await db.dewi_procurement_requests.update_one(
-        {"id": req_id},
-        {"$set": {
-            "status": "in_procurement",
-            "linked_po_id": po_doc["id"],
-            "linked_po_number": po_number,
-            "updated_at": _now(),
-        }}
-    )
+        {"id": req_id}, {"$set": {"items": items, "status": "in_procurement", "linked_po_id": po_doc["id"],
+                                  "linked_po_number": po_number, "updated_at": _now()}})
+    await alur.sinkron_pr(db, req_id)
+    if not kep["otomatis"]:
+        try:
+            await notify_stage_approvers(
+                db, po_doc, kep["rantai"][0], kep["rantai"], module_id="proc-purchase-orders", number=po_number,
+                title=f"PO ke {po_doc.get('vendor_name') or 'pemasok'}", kind_label="Purchase Order",
+                roles_map=PO_STAGE_ROLES, value_field="grand_total")
+        except Exception as e:  # noqa: BLE001 — notifikasi tidak menggagalkan PO
+            logger.error(f"notifikasi PO {po_number} gagal: {e}")
 
     out = {k: v for k, v in po_doc.items() if k != "_id"}
     await _po_enrich(db, out)

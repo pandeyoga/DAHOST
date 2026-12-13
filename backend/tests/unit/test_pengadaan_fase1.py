@@ -132,15 +132,18 @@ def test_po_dari_pr_dibatalkan_sebelum_diterima_pr_kembali_disetujui(monkeypatch
     assert pr["approval_steps"][-1]["action"] == "po_released"
 
 
-def test_po_sudah_menerima_barang_dibatalkan_pr_tidak_dilepas(monkeypatch):
+def test_po_sudah_menerima_barang_dibatalkan_hanya_sisanya_kembali_ke_pr(monkeypatch):
+    """Fase 2a: PO yang dibatalkan sesudah 4 dari 10 diterima → 6 sisanya bisa dipesan lagi; PR "Diterima sebagian"."""
     db = FakeDB()
     po = _po(status="partially_received", harga=1000, from_pr_id="PR1")
-    po["items"][0]["qty_received"] = 4
+    po["items"][0].update({"qty_received": 4, "pr_item_id": "a", "pr_qty": 10})
     db.rahaza_purchase_orders.docs.append(po)
-    db.dewi_procurement_requests.docs.append({"id": "PR1", "status": "in_procurement", "linked_po_id": "PO1"})
+    db.dewi_procurement_requests.docs.append({"id": "PR1", "status": "in_procurement", "linked_po_id": "PO1",
+                                              "approval_steps": [], "items": [{"id": "a", "qty": 10, "qty_dipesan": 10}]})
     rpo = _env(monkeypatch, db)
     run(rpo.cancel_po("PO1", Req({"reason": "sisa tidak dikirim"})))
-    assert db.dewi_procurement_requests.docs[0]["status"] == "in_procurement"
+    pr = db.dewi_procurement_requests.docs[0]
+    assert pr["items"][0]["qty_dipesan"] == 4 and pr["status"] == "partially_received"
 
 
 # ── Satu penerimaan draf per PO ──

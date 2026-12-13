@@ -59,7 +59,7 @@ const HASIL_INSPEKSI = {
 
 const PO_STATUS_LABEL = {
   draft: 'Draf', pending_approval: 'Menunggu persetujuan', approved: 'Disetujui',
-  sent: 'Terkirim', partially_received: 'Diterima sebagian', fully_received: 'Diterima penuh',
+  sent: 'Terkirim', partially_received: 'Diterima sebagian', fully_received: 'Diterima penuh', closed: 'Ditutup',
   completed: 'Selesai', cancelled: 'Dibatalkan', rejected: 'Ditolak',
 };
 

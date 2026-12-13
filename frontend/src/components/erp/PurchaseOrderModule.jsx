@@ -33,12 +33,13 @@ import {
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
 import PageLayout from './layout/PageLayout';
-import { EmptyState, Notice, StatusBadge } from './moduleAtoms';
+import { EmptyState, Notice, StatTile, StatusBadge } from './moduleAtoms';
 import DocNumberField, { useDocNumberPolicy, docNumberPayload } from './docnum/DocNumberField';
 import { denganAlasanMerchandiser, galatDariRespons } from '@/lib/alasanMerchandiser';   // 12 Nov 2026 (K-M2)
 import { batalkanPersetujuan, useBolehBatal } from '@/lib/batalSetuju';
 import TombolBatalSetuju from './TombolBatalSetuju';
 import { PAYMENT_TERM_LABEL } from './procurement/procApi';
+import { CaraBayarIsian, caraBayarPayload, LokasiKirimSelect } from './procurement/IsianPembelian';
 import UangMukaPO from './procurement/UangMukaPO';
 
 const STATUS_META = {
@@ -47,6 +48,7 @@ const STATUS_META = {
   approved:            { label: 'Disetujui',           tone: 'success' },
   partially_received:  { label: 'Diterima sebagian',   tone: 'info' },
   fully_received:      { label: 'Diterima penuh',      tone: 'success' },
+  closed:              { label: 'Ditutup',             tone: 'muted' },   // 13 Des 2026 (Fase 2a)
   rejected:            { label: 'Ditolak',             tone: 'danger' },
   cancelled:           { label: 'Dibatalkan',          tone: 'muted' },
 };
@@ -302,6 +304,7 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
         throw new Error('Pilih supplier dari Master Supplier terlebih dahulu.');
       }
       if (poForm.items.length === 0) throw new Error('Tambahkan minimal 1 item.');
+      if (!poForm.lokasi_kirim_id) throw new Error('Pilih lokasi kirim (gudang tujuan).');
 
       const validItems = poForm.items.filter(
         it => (it.material_id || (it.description || '').trim()) && Number(it.qty_input) > 0,
@@ -519,13 +522,37 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
         toast.success(`PO ${po.po_number} dibatalkan`);
         fetchList();
       } else {
-        throw new Error('Gagal membatalkan PO');
+        throw await galatDariRespons(r, 'Gagal membatalkan PO');
       }
     } catch (e) {
       toast.error(e.message);
     } finally {
       setSaving(false);
     }
+  };
+
+  // 13 Des 2026 (Fase 2a, owner): pemasok tidak mengirim sisa → Tutup PO (yang sudah diterima tetap tercatat)
+  const tutupPO = async (po) => {
+    const reason = await confirmDialog({
+      title: `Tutup PO ${po.po_number}?`,
+      body: 'Sisa barang yang belum datang dibatalkan dan tidak ditagih. Barang yang sudah diterima tetap tercatat, '
+        + 'dan sisa qty kembali bisa dipesan dari PR asalnya.',
+      confirmLabel: 'Tutup PO',
+      input: { label: 'Alasan menutup PO (wajib)', placeholder: 'mis. pemasok tidak sanggup mengirim sisa' },
+    });
+    if (!reason) return;
+    setSaving(true);
+    try {
+      const r = await fetch(`/api/rahaza/purchase-orders/${po.id}/close`, {
+        method: 'POST', headers, body: JSON.stringify({ reason }),
+      });
+      if (!r.ok) throw await galatDariRespons(r, 'Gagal menutup PO');
+      toast.success(`PO ${po.po_number} ditutup`);
+      fetchList();
+      openDetail(po);
+    } catch (e) {
+      toast.error(e.message);
+    } finally { setSaving(false); }
   };
 
   const openCancelModal = async (po) => {
@@ -621,7 +648,7 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
     const bisaHapus = bisaAjukan && po.status === 'draft';
     const bisaPutus = po.status === 'pending_approval' && po.can_approve;
     const bisaGR = po.status === 'approved' || po.status === 'partially_received';
-    const bisaBatal = po.status !== 'fully_received' && po.status !== 'cancelled';
+    const bisaBatal = !['fully_received', 'cancelled', 'closed'].includes(po.status);
     return (
       <div className="flex items-center justify-end gap-1">
         {bisaAjukan && (
@@ -704,6 +731,12 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
     { kunci: 'status', label: 'Status', isi: (po) => (
       <div className="space-y-1">
         <POStatusBadge status={po.status} />
+        {/* 13 Des 2026 (Fase 2a): jalur penerimaan & pembayaran setelah PO disetujui */}
+        {po.jalur && !['draft', 'pending_approval', 'rejected', 'cancelled'].includes(po.status) && (
+          <p className="text-xs text-muted-foreground" data-testid={`po-jalur-${po.id}`}>
+            {po.jalur.penerimaan_label} · {po.jalur.pembayaran_label}
+          </p>
+        )}
         {/* Tahap aktif dari SERVER — dulu kolom ini hanya menampilkan
             "Menunggu Persetujuan" tanpa memberi tahu tahap ke berapa
             dari berapa, sehingga tidak ada yang tahu siapa gilirannya. */}
@@ -837,6 +870,8 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
               <p className="text-xs text-muted-foreground" data-testid="po-form-supplier-info">
                 {(selectedSupplier.tax_type || 'ppn') === 'ppn' ? 'Pemasok PKP' : 'Pemasok non-PKP'} · {selectedSupplier.currency || 'IDR'}
                 {selectedSupplier.lead_time_days ? ` · waktu kirim ${selectedSupplier.lead_time_days} hari` : ''}
+                {selectedSupplier.phone ? ` · ${selectedSupplier.phone}` : ''}
+                {selectedSupplier.address ? ` · ${selectedSupplier.address}` : ''}
               </p>
             )}
             {selectedSupplier && adaDaftarHarga && (
@@ -845,18 +880,13 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
               </p>
             )}
           </Isian>
-          <Isian label="Kontak supplier" htmlFor="po-form-vendor-contact">
-            <Input id="po-form-vendor-contact" value={poForm.vendor_contact}
-              onChange={e => setPOForm({ ...poForm, vendor_contact: e.target.value })}
-              placeholder="0812-3456-7890" data-testid="po-form-vendor-contact" />
+          {/* 13 Des 2026 (Fase 2a, owner: "kenapa mengisi lagi alamat?"): kontak & alamat pemasok dari master
+              (tampil di atas); yang dipilih di PO adalah gudang/lokasi tujuan kiriman. */}
+          <Isian label="Dikirim ke" wajib petunjuk="Gudang/lokasi yang menerima barang.">
+            <LokasiKirimSelect token={token} value={poForm.lokasi_kirim_id || ''} id="po-form-lokasi"
+              onChange={(v) => setPOForm({ ...poForm, lokasi_kirim_id: v })} />
           </Isian>
         </div>
-
-        <Isian label="Alamat supplier" htmlFor="po-form-vendor-address">
-          <Textarea id="po-form-vendor-address" rows={2} value={poForm.vendor_address}
-            onChange={e => setPOForm({ ...poForm, vendor_address: e.target.value })}
-            placeholder="Jl. Raya Industri No. 123, Bandung" data-testid="po-form-vendor-address" />
-        </Isian>
 
         <DocNumberField policy={numPolicy} value={poNumber} onChange={setPoNumber} label="Nomor PO" testId="po-number" />
 
@@ -873,13 +903,11 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Isian label="Termin pembayaran" htmlFor="po-form-terms"
-            petunjuk="Jatuh tempo hutang = tanggal barang diterima + termin ini.">
-            <SmartNativeSelect id="po-form-terms" searchable={false} value={poForm.payment_terms || 'net30'}
-              onChange={(e) => setPOForm({ ...poForm, payment_terms: e.target.value })} data-testid="po-form-terms">
-              {Object.entries(PAYMENT_TERM_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </SmartNativeSelect>
-          </Isian>
+          <div className="sm:col-span-2">
+            <CaraBayarIsian idPrefix="po-form-bayar"
+              value={{ payment_terms: poForm.payment_terms || 'net30', dp_pct: poForm.dp_pct, payment_term_days: poForm.payment_term_days }}
+              onChange={(v) => setPOForm({ ...poForm, ...v })} />
+          </div>
           <Isian label="PPN" htmlFor="po-form-ppn" petunjuk="Bawaan dari status PKP pemasok di Master Supplier.">
             <SmartNativeSelect id="po-form-ppn" searchable={false} value={String(poForm.tax_pct === '' ? 0 : poForm.tax_pct)}
               onChange={(e) => setPOForm({ ...poForm, tax_pct: Number(e.target.value) })} data-testid="po-form-ppn">
@@ -1057,9 +1085,27 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
             {sp.status === 'approved' && (
               <TombolBatalSetuju jenis="pengadaan-po" id={sp.id} onSelesai={() => { fetchList(); openDetail(sp); }} />
             )}
+            {sp.status === 'partially_received' && (
+              <Button size="sm" variant="outline" onClick={() => tutupPO(sp)} disabled={saving} data-testid="po-detail-close">
+                <XCircle />Tutup PO
+              </Button>
+            )}
           </>}>
           {sp.rejected_reason && <Notice tone="danger" title="Alasan ditolak">{sp.rejected_reason}</Notice>}
           {sp.cancelled_reason && <Notice tone="info" title="Alasan dibatalkan">{sp.cancelled_reason}</Notice>}
+          {sp.closed_reason && <Notice tone="info" title="PO ditutup — sisa barang tidak dikirim">{sp.closed_reason}</Notice>}
+
+          {/* 13 Des 2026 (Fase 2a): dua jalur — penerimaan barang & pembayaran; selesai bila keduanya tuntas */}
+          {sp.jalur && (
+            <div className="grid gap-3 sm:grid-cols-2" data-testid="po-detail-jalur">
+              <StatTile label="Penerimaan" value={sp.jalur.penerimaan_label}
+                hint={sp.lokasi_kirim_name ? `ke ${sp.lokasi_kirim_name}` : undefined} />
+              <StatTile label="Pembayaran" value={sp.jalur.pembayaran_label}
+                hint={sp.jalur.total_tagihan > 0
+                  ? `Tagihan ${fmtRpNum(sp.jalur.total_tagihan)} · dibayar ${fmtRpNum(sp.jalur.dibayar)}` : undefined} />
+            </div>
+          )}
+          {sp.jalur?.selesai && <Notice tone="success" testId="po-detail-selesai">PO selesai: barang sudah diterima dan semua tagihannya lunas.</Notice>}
 
           <dl className="divide-y divide-[var(--glass-border)]">
             <BarisDetail label="Supplier">
@@ -1076,7 +1122,15 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
               )}
             </BarisDetail>
             <BarisDetail label="Tanggal PO">{fmtTgl(sp.po_date)}</BarisDetail>
-            <BarisDetail label="Termin pembayaran">{PAYMENT_TERM_LABEL[sp.payment_terms] || sp.payment_terms || 'NET 30'}</BarisDetail>
+            <BarisDetail label="Cara bayar">
+              {PAYMENT_TERM_LABEL[sp.payment_terms] || sp.payment_terms || 'Tempo 30 hari'}
+              {sp.payment_terms === 'dp' && (
+                <span className="block text-xs text-muted-foreground">
+                  DP {Number(sp.dp_pct || 0)}% di muka, sisa {Number(sp.payment_term_days || 0)} hari setelah barang diterima
+                </span>
+              )}
+            </BarisDetail>
+            {sp.lokasi_kirim_name && <BarisDetail label="Dikirim ke">{sp.lokasi_kirim_name}</BarisDetail>}
             <BarisDetail label="Nilai PO">
               {fmtRpNum(sp.grand_total ?? sp.total_value)}
               {Number(sp.tax_pct) > 0 && (

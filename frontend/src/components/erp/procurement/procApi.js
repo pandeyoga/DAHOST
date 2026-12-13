@@ -78,9 +78,11 @@ export const fmtNum = (n, max = 4) =>
 export const fmtDate = (d) =>
   d ? new Date(d).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
 
+// 13 Des 2026 (Fase 2a): label cara bayar yang dipahami staf + DP sebagian
 export const PAYMENT_TERM_LABEL = {
-  cod: 'COD', cbd: 'Bayar di Muka', net7: 'NET 7', net14: 'NET 14',
-  net30: 'NET 30', net45: 'NET 45', net60: 'NET 60', net90: 'NET 90',
+  net7: 'Tempo 7 hari', net14: 'Tempo 14 hari', net30: 'Tempo 30 hari', net45: 'Tempo 45 hari',
+  net60: 'Tempo 60 hari', net90: 'Tempo 90 hari', cod: 'COD (bayar saat barang datang)',
+  cbd: 'Bayar di muka penuh', dp: 'DP + sisa tempo',
 };
 
 export const CATEGORY_LABEL = {

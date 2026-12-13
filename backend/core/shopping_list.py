@@ -144,7 +144,7 @@ async def _open_orders(db, material_ids: list, since: datetime | None = None) ->
         return out.setdefault(mid, {"incoming_base": 0.0, "orders": []})
 
     prs = await db[PR_COLL].find(
-        {"status": {"$nin": list(PR_DEAD) + ["in_procurement"]},
+        {"status": {"$nin": list(PR_DEAD) + ["in_procurement", "partially_received", "received"]},
          "items.material_id": {"$in": list(ids)}}, {"_id": 0}).sort("created_at", -1).to_list(2000)
     for pr in prs:
         if pr.get("linked_po_id"):
