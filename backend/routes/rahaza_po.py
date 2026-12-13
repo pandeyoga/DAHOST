@@ -575,8 +575,15 @@ async def list_pos(
     # 13 Des 2026 (Fase 2a): dua jalur — Penerimaan & Pembayaran — dihitung dengan dua kueri untuk semua baris.
     from core import pengadaan_alur as alur
     _jalur = await alur.jalur_banyak(db, rows)
+    _selisih: dict = {}
+    if rows:
+        from core.kasus_penerimaan import KOLEKSI as _KASUS
+        async for k in db[_KASUS].find(
+                {"po_id": {"$in": [r.get("id") for r in rows]}, "status": "menunggu"}, {"_id": 0, "po_id": 1}):
+            _selisih[k["po_id"]] = _selisih.get(k["po_id"], 0) + 1
     for po in rows:
         po["jalur"] = _jalur.get(po.get("id"))
+        po["selisih_menunggu"] = _selisih.get(po.get("id"), 0)
     # Flag izin dari SERVER (SSOT). Tabel PO dulu merender Setujui/Tolak untuk
     # SIAPA PUN yang login lalu backend membalas 403 — tombol yang tampak bisa
     # dipakai tapi selalu gagal.
@@ -1191,6 +1198,87 @@ async def pastikan_nomor_penerimaan(db, po_id: str) -> str:
         {"id": po_id, "nomor_penerimaan": {"$in": [None, ""]}}, {"$set": {"nomor_penerimaan": nomor}})
     po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0, "nomor_penerimaan": 1}) or {}
     return po.get("nomor_penerimaan") or nomor
+
+
+# ── 13 Des 2026 (Fase 3b): kasus selisih penerimaan — diputuskan Pengadaan ─────────────────────────────────
+@router.get("/purchase-orders/{po_id}/selisih")
+async def list_selisih(po_id: str, request: Request):
+    """Kasus selisih penerimaan PO ini (barang kurang / bermasalah) beserta keputusan & retur yang terbit."""
+    from core import kasus_penerimaan as kp
+    user = await require_auth(request)
+    db = get_db()
+    rows = await db[kp.KOLEKSI].find({"po_id": po_id}, {"_id": 0}).sort("created_at", 1).to_list(500)
+    boleh = _can_manage_po(user)
+    for r in rows:
+        r["status_label"] = kp.STATUS_LABEL.get(r.get("status"), r.get("status"))
+        r["pilihan_label"] = {k: kp.PILIHAN[k] for k in r.get("pilihan_boleh") or []}
+        r["bisa_putuskan"] = boleh and r.get("status") == "menunggu"
+    return serialize_doc({"items": rows})
+
+
+@router.post("/purchase-orders/{po_id}/selisih/{kid}/putuskan")
+async def putuskan_selisih(po_id: str, kid: str, request: Request):
+    """Pengadaan memutuskan satu kasus selisih. Body: {pilihan, catatan}.
+    tutup_sisa / kembalikan_tutup → qty pesanan baris PO dikurangi; tukar / kembalikan_tutup / potongan_harga →
+    Retur Pembelian draf (tukar barang / potong tagihan / diterima dengan diskon — harga diskon diketik Keuangan)."""
+    from core import kasus_penerimaan as kp
+    from core import pengadaan_alur as alur
+    user = await require_auth(request)
+    if not _can_manage_po(user):
+        raise HTTPException(403, "Akses ditolak: keputusan selisih penerimaan oleh Pengadaan (pengelola PO).")
+    db = get_db()
+    body = await request.json()
+    pilihan = str(body.get("pilihan") or "")
+    catatan = str(body.get("catatan") or "").strip()
+    kasus = await db[kp.KOLEKSI].find_one({"id": kid, "po_id": po_id}, {"_id": 0})
+    if not kasus:
+        raise HTTPException(404, "Kasus selisih tidak ditemukan.")
+    galat = kp.periksa_keputusan(kasus, pilihan)
+    if galat:
+        raise HTTPException(400, galat)
+    klaim = await db[kp.KOLEKSI].update_one({"id": kid, "status": "menunggu"}, {"$set": {"status": "diproses"}})
+    if not klaim.matched_count:
+        raise HTTPException(409, "Kasus ini baru saja diputuskan pengguna lain — muat ulang.")
+    try:
+        upd = {"keputusan": {"pilihan": pilihan, "label": kp.PILIHAN[pilihan], "catatan": catatan,
+                             "oleh": user.get("id"), "oleh_nama": user.get("name", ""), "at": _now()},
+               "updated_at": _now()}
+        if pilihan in ("tutup_sisa", "kembalikan_tutup"):
+            po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
+            if not po:
+                raise HTTPException(404, "PO tidak ditemukan.")
+            items, e = kp.kurangi_baris_po(po.get("items") or [], kasus.get("po_item_id"), kasus.get("qty_dasar"))
+            if e:
+                raise HTTPException(400, e)
+            status = kp.status_po_setelah(items, po.get("status"))
+            res = await db.rahaza_purchase_orders.update_one(
+                {"id": po_id, "status": po.get("status")},
+                {"$set": {"items": items, **_nilai_po(items, po.get("tax_pct") or 0), "status": status,
+                          "updated_at": _now()}})
+            if not res.matched_count:
+                raise HTTPException(409, "PO sedang diubah pengguna lain — muat ulang lalu ulangi.")
+            await alur.sinkron_pr_dari_po(db, [po_id])
+        if pilihan in ("tukar", "kembalikan_tutup", "potongan_harga"):
+            from routes.rahaza_purchase_returns import buat_retur_pembelian
+            settlement = {"tukar": "exchange", "kembalikan_tutup": "debit_note",
+                          "potongan_harga": "accept_discount"}[pilihan]
+            rtp = await buat_retur_pembelian(db, user, {
+                "settlement": settlement, "reason": f"{kasus.get('jenis_label')} — kasus {kasus.get('nomor')}",
+                "notes": catatan,
+                "lines": [{"quarantine_item_id": kasus.get("quarantine_item_id"), "qty": kasus.get("qty_dasar"),
+                           "gr_item_id": kasus.get("gr_item_id")}]})
+            upd.update({"rtp_id": rtp.get("id"), "rtp_number": rtp.get("rtp_number"),
+                        "status": "menunggu_keuangan" if pilihan == "potongan_harga" else "di_retur"})
+        else:
+            upd["status"] = "selesai"
+        await db[kp.KOLEKSI].update_one({"id": kid}, {"$set": upd})
+    except BaseException:
+        await db[kp.KOLEKSI].update_one({"id": kid, "status": "diproses"}, {"$set": {"status": "menunggu"}})
+        raise
+    await log_activity(user["id"], user.get("name", ""), f"selisih:{pilihan}", "rahaza.po", kasus.get("nomor") or kid)
+    out = await db[kp.KOLEKSI].find_one({"id": kid}, {"_id": 0})
+    out["status_label"] = kp.STATUS_LABEL.get(out.get("status"), out.get("status"))
+    return serialize_doc(out)
 
 
 # ── Update PO received qty (called from warehouse GR) ────────────────────────

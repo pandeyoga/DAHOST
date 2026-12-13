@@ -463,6 +463,18 @@ async def catat_kedatangan(po_id: str, request: Request):
     finally:
         await db.rahaza_purchase_orders.update_one(
             {"id": po_id}, {"$set": {"kedatangan_lock": None, "kedatangan_lock_at": None}})
+    # 13 Des 2026 (Fase 3b): setiap barang kurang / bermasalah = kasus selisih untuk diputuskan Pengadaan
+    try:
+        from core import kasus_penerimaan as kp
+        kasus = kp.kasus_dari_kedatangan(out)
+        for k in kasus:
+            k.update({"id": new_id(), "created_at": now(), "created_by": user.get("id"),
+                      "created_by_name": user.get("name", "")})
+        if kasus:
+            await db[kp.KOLEKSI].insert_many(kasus)
+        out["kasus_selisih"] = len(kasus)
+    except Exception as e:  # noqa: BLE001 — kasus tidak boleh menggagalkan penerimaan yang sudah tercatat
+        logger.error(f"kasus selisih {induk}-{ke} gagal dibuat: {e}")
     await log_activity(user["id"], user.get("name", ""), "kedatangan", "warehouse_receiving",
                        f"{induk}-{ke} PO {po.get('po_number', '')}")
     return out

@@ -41,6 +41,7 @@ import TombolBatalSetuju from './TombolBatalSetuju';
 import { PAYMENT_TERM_LABEL } from './procurement/procApi';
 import { CaraBayarIsian, caraBayarPayload, LokasiKirimSelect } from './procurement/IsianPembelian';
 import UangMukaPO from './procurement/UangMukaPO';
+import SelisihPenerimaanPO from './procurement/SelisihPenerimaanPO';
 
 const STATUS_META = {
   draft:               { label: 'Draf',                tone: 'muted' },
@@ -355,9 +356,15 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
       const detail = await r.json();
       // P1.C: also fetch GR audit trail in parallel
       try {
-        const gr_r = await fetch(`/api/rahaza/purchase-orders/${po.id}/grs`, { headers });
+        const [gr_r, ks_r] = await Promise.all([
+          fetch(`/api/rahaza/purchase-orders/${po.id}/grs`, { headers }),
+          fetch(`/api/rahaza/purchase-orders/${po.id}/selisih`, { headers }),   // 13 Des 2026 (Fase 3b)
+        ]);
         if (gr_r.ok) {
           detail._grs = await gr_r.json();
+        }
+        if (ks_r.ok) {
+          detail._selisih = (await ks_r.json())?.items || [];
         }
       } catch {
         // non-fatal: audit trail GR opsional
@@ -700,6 +707,11 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
     { kunci: 'status', label: 'Status', isi: (po) => (
       <div className="space-y-1">
         <POStatusBadge status={po.status} />
+        {po.selisih_menunggu > 0 && (
+          <p className="text-xs text-[hsl(var(--warning-text))]" data-testid={`po-selisih-${po.id}`}>
+            {po.selisih_menunggu} selisih penerimaan menunggu keputusan
+          </p>
+        )}
         {/* 13 Des 2026 (Fase 2a): jalur penerimaan & pembayaran setelah PO disetujui */}
         {po.jalur && !['draft', 'pending_approval', 'rejected', 'cancelled'].includes(po.status) && (
           <p className="text-xs text-muted-foreground" data-testid={`po-jalur-${po.id}`}>
@@ -1285,6 +1297,10 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
               </ul>
             </div>
           )}
+
+          {/* 13 Des 2026 (Fase 3b): barang kurang / bermasalah dari Gudang — diputuskan Pengadaan di sini */}
+          <SelisihPenerimaanPO token={token} po={sp} kasus={sp._selisih || []}
+            onChanged={() => { fetchList(); openDetail(sp); }} />
 
           {/* P1.C: jejak penerimaan barang atas PO ini */}
           {(sp._grs?.length || 0) > 0 && (
