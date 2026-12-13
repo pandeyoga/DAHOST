@@ -4,7 +4,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { apiGet } from '../../../../lib/api';
-import HutangModule, { cocokStatus, ringkasHutang, susunHutang } from '../HutangModule';
+import HutangModule, { barisPoCmt, cocokStatus, ringkasHutang, susunHutang } from '../HutangModule';
 import PiutangModule, { jenisFaktur, ringkasPiutang, susunPiutang } from '../PiutangModule';
 import { hariTerlambat, teksJatuhTempo } from '../umurTagihan';
 
@@ -247,4 +247,25 @@ test('tautan lama "Hapus buku" membuka Piutang dengan pil Lewat jatuh tempo', as
   expect(q('piutang-status-trigger').getAttribute('data-value')).toBe('lewat');
   expect(q('piutang-baris-maklon-m1')).toBeNull();
   klik(q('piutang-lainnya-ar-a1'));
+});
+
+
+// 13 Des 2026 (owner: "PAY dan PO membingungkan"): upah CMT satu baris per PO × penjahit
+test('Hutang: upah CMT satu baris per PO × penjahit (lolos QC + masih di penjahit), PAY-CMT hanya di rincian', () => {
+  const posisi = [{ vendor_id: 'V1', vendor_name: 'B Amira', pos: [{
+    po_id: 'P12', po_number: 'PO-MKL-12', vendor_id: 'V1', entity: 'SMU', komitmen: 5255000, qty_komitmen: 565,
+    setor_qc: 2159500, pcs_setor: 260, dibayar: 0, ditahan: 0, boleh_dibayar: 2159500, belum_setor: 3095500,
+    tagihan_ids: ['T10'] }], tagihan: [{ id: 'T10', nomor: 'PAY-CMT-00010', tanggal: '2026-11-15', nilai: 2159500,
+    dibayar: 0, boleh_dibayar: 2159500, sisa: 2159500, pcs: 260, terjurnal: true }] }];
+  const jadwal = [{ po_id: 'P12', vendor_id: 'V1', po_number: 'PO-MKL-12', vendor_name: 'B Amira', remaining_qty: 305,
+    kirim_pertama: '2026-11-14', umur_kirim_hari: 29, umur_kirim: 'merah' }];
+  const rows = susunHutang({ posisi, jadwal, cmt: [] }, '2026-12-13');
+  expect(rows.map((r) => r.nomor)).toEqual(['PO-MKL-12']);
+  const r = rows[0];
+  expect([r.status, r.tertagih, r.terjadwalSisa, r.boleh, r.pcsDiPenjahit, r.menungguBayar]).toEqual(
+    ['belum_dibayar', 2159500, 3095500, 2159500, 305, 28]);
+  expect(cocokStatus(r, 'terjadwal')).toBe(true);
+  const k = ringkasHutang(rows);
+  expect([k.belumDibayar, k.terjadwal, k.totalTerbuka]).toEqual([2159500, 3095500, 5255000]);
+  expect(barisPoCmt({ ...posisi[0].pos[0], setor_qc: 0, boleh_dibayar: 0, tagihan_ids: [] }, posisi[0]).status).toBe('terjadwal');
 });

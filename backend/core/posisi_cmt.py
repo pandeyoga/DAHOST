@@ -171,6 +171,44 @@ async def _tagihan_hidup(db, vendor_id: str | None = None, *, lunas_po_ids=None)
     return rows, pos
 
 
+SUMBER_MANUAL = ('', 'manual', 'journal', 'manual_journal')
+
+
+def ringkas_bayar_manual(baris: list, manual_je: set, akun_vendor: dict) -> dict:
+    """Murni: baris jurnal akun hutang CMT (2-111x) yang berasal dari JURNAL MANUAL → {vendor_id: {akun, jumlah, baris}}.
+    Akun induk / akun tanpa penjahit masuk kunci ''. Hanya debit bersih ≥ Rp1 yang dilaporkan."""
+    out: dict = {}
+    for ln in baris:
+        if ln.get('je_id') not in manual_je:
+            continue
+        akun = ln.get('account_code') or ''
+        vid = akun_vendor.get(akun, '')
+        r = out.setdefault(vid, {'akun': akun if vid else '2-1110', 'jumlah': 0.0, 'baris': 0})
+        r['jumlah'] += _f(ln.get('debit')) - _f(ln.get('credit'))
+        r['baris'] += 1
+    return {k: {**v, 'jumlah': _r2(v['jumlah'])} for k, v in out.items() if v['jumlah'] >= 0.5}
+
+
+async def bayar_manual_cmt(db) -> dict:
+    """13 Des 2026 (owner): upah CMT pernah dibayar lewat JURNAL MANUAL (bukan tombol Bayar), sehingga tagihannya tetap
+    tampil "belum dibayar". Angka ini dipakai layar Hutang untuk memperingatkan sebelum membayar tagihan yang sama
+    dua kali. Baca saja; penautan ke tagihan menunggu keputusan Keuangan."""
+    akun_vendor = {v['ap_account_code']: v['id'] async for v in db.vendor_partners.find(
+        {'ap_account_code': {'$regex': '^2-111'}}, {'_id': 0, 'id': 1, 'ap_account_code': 1}).limit(5000)}
+    baris = [ln async for ln in db.rahaza_journal_lines.find(
+        {'account_code': {'$regex': '^2-111'}}, {'_id': 0, 'je_id': 1, 'account_code': 1, 'debit': 1, 'credit': 1}
+    ).limit(20000)]
+    ids = sorted({ln.get('je_id') for ln in baris if ln.get('je_id')})
+    manual: set = set()
+    for i in range(0, len(ids), 500):
+        async for je in db.rahaza_journal_entries.find(
+                {'id': {'$in': ids[i:i + 500]}, 'status': 'posted'}, {'_id': 0, 'id': 1, 'source_module': 1}):
+            if str(je.get('source_module') or '').lower() in SUMBER_MANUAL:
+                manual.add(je['id'])
+    per_vendor = ringkas_bayar_manual(baris, manual, akun_vendor)
+    return {'per_vendor': per_vendor, 'total': _r2(sum(v['jumlah'] for v in per_vendor.values()))}
+
+
 async def posisi_cmt(db, *, entity: str | None = None, vendor_id: str | None = None) -> dict:
     """Posisi hutang per CMT dan per PO (baca saja). `entity` DA/SMU menyaring buku; None/ALL = kedua CV."""
     from core import cmt_vendor_master

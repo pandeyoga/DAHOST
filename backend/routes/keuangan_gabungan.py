@@ -120,6 +120,15 @@ async def cmt_posisi(request: Request, vendor_id: Optional[str] = None):
     return serialize_doc(await posisi_cmt.posisi_cmt(db, entity=ent, vendor_id=vendor_id))
 
 
+@router.get('/cmt-bayar-manual')
+async def cmt_bayar_manual(request: Request):
+    """13 Des 2026: pembayaran ke CMT lewat jurnal manual yang belum tertaut ke tagihan (per penjahit) — peringatan bayar
+    dobel di Keuangan › Hutang."""
+    await require_auth(request)
+    from core import posisi_cmt
+    return serialize_doc(await posisi_cmt.bayar_manual_cmt(get_db()))
+
+
 @router.post('/cmt-bayar-gabungan')
 async def cmt_bayar_gabungan(payload: BayarCmtGabunganIn, request: Request):
     """Satu pembayaran ke SATU CMT untuk beberapa tagihannya (satu nomor bukti)."""
