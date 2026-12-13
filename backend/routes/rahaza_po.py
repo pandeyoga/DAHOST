@@ -1002,7 +1002,10 @@ async def approve_po(po_id: str, request: Request):
             kind_label="Purchase Order", roles_map=PO_STAGE_ROLES,
             labels=PO_STAGE_LABELS, value_field="total_value")
     else:
-        await pastikan_nomor_penerimaan(db, po_id)   # 13 Des 2026 (Fase 3a): PO disetujui → nomor penerimaannya lahir
+        try:   # 13 Des 2026 (Fase 3a): PO disetujui → nomor penerimaannya lahir (gagal = dibuat saat kedatangan pertama)
+            await pastikan_nomor_penerimaan(db, po_id)
+        except Exception as e:  # noqa: BLE001 — persetujuan tidak boleh gagal karena penomoran
+            log.warning(f"nomor penerimaan PO {po_id} belum dibuat: {e}")
         await notify_requester(
             db, after, severity="success", module_id="proc-purchase-orders",
             number=po.get("po_number", ""),

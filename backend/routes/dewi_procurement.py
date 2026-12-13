@@ -1389,7 +1389,10 @@ async def _create_po_from_pr_locked(db, req_id: str, request: Request, user: dic
     if kep["otomatis"]:
         # 13 Des 2026 (Fase 3a): PO langsung disetujui → nomor penerimaannya lahir (muncul di Gudang › Menunggu barang)
         from routes.rahaza_po import pastikan_nomor_penerimaan
-        po_doc["nomor_penerimaan"] = await pastikan_nomor_penerimaan(db, po_doc["id"])
+        try:
+            po_doc["nomor_penerimaan"] = await pastikan_nomor_penerimaan(db, po_doc["id"])
+        except Exception as e:  # noqa: BLE001 — dibuat saat kedatangan pertama bila penomoran gagal sekarang
+            logger.warning(f"nomor penerimaan PO {po_number} belum dibuat: {e}")
     else:
         try:
             await notify_stage_approvers(
