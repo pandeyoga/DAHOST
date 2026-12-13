@@ -764,6 +764,10 @@ _TRANSAKSI += " dewi_tagihan_klien dewi_pembayaran_gabungan "
 REGISTRY.update({"rahaza_ap_advances": "finance"})
 _TRANSAKSI += " rahaza_ap_advances "
 # ── akhir uang muka pemasok ──
+# 2026-12-13 — Pengadaan Fase 3b: kasus selisih penerimaan diputuskan Pengadaan (`core.kasus_penerimaan`).
+REGISTRY.update({"rahaza_kasus_penerimaan": "pengadaan"})
+_TRANSAKSI += " rahaza_kasus_penerimaan "
+# ── akhir kasus selisih penerimaan ──
 # 2026-11-30 — Penggajian: aturan kehadiran & potongan berversi per kelompok staf (`core.aturan_kehadiran_simpan`).
 # Konfigurasi owner/HR ⇒ bertahan saat cutoff.
 REGISTRY.update({"rahaza_payroll_rule_groups": "hr", "rahaza_payroll_rule_sets": "hr"})
