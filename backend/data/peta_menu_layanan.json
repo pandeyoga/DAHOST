@@ -8199,6 +8199,14 @@
    "/api/rahaza/purchase-orders/x/reject"
   ],
   [
+   "GET",
+   "/api/rahaza/purchase-orders/x/selisih"
+  ],
+  [
+   "POST",
+   "/api/rahaza/purchase-orders/x/selisih/x/putuskan"
+  ],
+  [
    "POST",
    "/api/rahaza/purchase-orders/x/submit"
   ],

@@ -290,8 +290,13 @@ async def create_purchase_return(request: Request):
     lines: [{quarantine_item_id? | (material_id + location_id), qty, gr_item_id?, reason?}]}
     atau pintasan karantina {quarantine_item_id, qty}."""
     user = await _require_proc_wh(request)
-    db = get_db()
-    body = await request.json()
+    return await buat_retur_pembelian(get_db(), user, await request.json())
+
+
+async def buat_retur_pembelian(db, user: dict, body: dict) -> dict:
+    """Buat Retur Pembelian draf — dipakai endpoint di atas DAN keputusan kasus selisih penerimaan (Fase 3b,
+    13 Des 2026) supaya tidak ada jalur retur kedua."""
+    body = dict(body or {})
     settlement = body.get("settlement")
     if settlement not in pr.SETTLEMENTS:
         raise HTTPException(400, "Pilih penyelesaian: " + ", ".join(f"{k} ({v})" for k, v in pr.SETTLEMENTS.items()))
