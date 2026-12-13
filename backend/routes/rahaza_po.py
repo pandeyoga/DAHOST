@@ -358,9 +358,14 @@ async def _norm_po_items(db, raw_items):
         if cost_base < 0:
             raise HTTPException(400, "Harga tidak boleh negatif.")
 
+        # 13 Des 2026 (Fase 2b): baris ASET (tanpa master barang) tercatat ke Manajemen Aset saat diterima
+        jenis_baris = {}
+        if it.get("item_type") == "asset" and not mid:
+            jenis_baris = {"item_type": "asset", "asset_category": it.get("asset_category") or "lain-lain"}
         cleaned.append({
             "id": it.get("id") or _uid(),
             "material_id": mid,
+            **jenis_baris,
             "description": desc or (mat or {}).get("name") or "",
             "specification": (it.get("specification") or "").strip(),
             # tampilan / cetak (satuan beli)
@@ -1326,6 +1331,8 @@ async def compute_po_remaining(db, po_id: str) -> dict:
             "unit_cost_input": float(it.get("unit_cost_input")
                                      or float(it.get("unit_cost") or 0) * factor),
             "notes": it.get("notes") or "",
+            "item_type": it.get("item_type") or "material",
+            "asset_category": it.get("asset_category"),
         })
         total += qty_remaining
     return {"po": po, "items_remaining": items_out, "total_remaining": round(total, 4)}
@@ -1432,6 +1439,9 @@ async def create_gr_from_po(po_id: str, request: Request):
             "expected_qty_input": round(float(expected) / (float(ir.get("uom_factor") or 1) or 1), 6),
             "unit_cost": float(ir["unit_cost"] or 0),
             "unit_cost_input": float(ir.get("unit_cost_input") or ir["unit_cost"] or 0),
+            # 13 Des 2026 (Fase 2b): baris aset → dikapitalisasi ke Manajemen Aset saat penerimaan dikonfirmasi
+            **({"item_type": "asset", "asset_category": ir.get("asset_category") or "lain-lain",
+                "unit_price": float(ir.get("unit_cost") or 0)} if ir.get("item_type") == "asset" else {}),
             "inspection_status": "pending",
             "inspection_notes": "",
         })

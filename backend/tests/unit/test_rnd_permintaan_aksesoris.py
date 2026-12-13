@@ -293,7 +293,14 @@ def test_stok_kurang_saat_serah_mengirim_baris_kekurangan(db, stock):
     assert db.dewi_accessory_requests.docs[0]["status"] == "allocated"
 
 
-def test_draf_pembelian_berisi_kekurangan_dan_tidak_dobel(db, stock):
+def test_draf_pembelian_berisi_kekurangan_dan_tidak_dobel(db, stock, monkeypatch):
+    """13 Des 2026 (Fase 2b, D7): draf pembelian = Permintaan Pengadaan (PR) langsung, bukan ACC-PR terpisah."""
+    import routes.dewi_procurement as dp
+    nomor = iter(f"PR-202612-{n:04d}" for n in range(1, 10))
+
+    async def _no(*a, **k):
+        return next(nomor)
+    monkeypatch.setattr(dp, "_gen_pr_number", _no)
     db.dewi_accessory_requests.docs = [_req(status="allocated", urgent=True, items=[
         {"material_id": "ACC1", "qty": 10}, {"material_id": "ACC2", "qty": 1},
         {"material_id": "", "material_name": "kancing kayu", "qty": 2}])]
@@ -301,22 +308,42 @@ def test_draf_pembelian_berisi_kekurangan_dan_tidak_dobel(db, stock):
     db.rahaza_materials.docs.append(_mat("ACC3", "KYU", cost=1500.0))
     # baris ketikan dipilihkan master di form serah → ikut dihitung dan disimpan
     out = run(req_mod.create_purchase_draft("r1", {"item_links": [{"index": 2, "material_id": "ACC3"}]}, ADMIN_ACC))
-    [pr] = db.acc_purchase_requests.docs
-    assert out["already"] is False and out["pr_number"] == pr["pr_number"] and pr["status"] == "Draft"
-    assert pr["priority"] == "Urgent" and pr["source_type"] == "accessory_request" and pr["source_id"] == "r1"
-    assert [(i["acc_id"], i["qty_requested"], i["estimated_price"]) for i in pr["items"]] == \
+    [pr] = db.dewi_procurement_requests.docs
+    assert out["already"] is False and out["pr_number"] == pr["request_number"] and pr["status"] == "draft"
+    assert pr["priority"] == "urgent" and pr["origin"] == "accessory_request" and pr["source_id"] == "r1"
+    assert pr["request_type"] == "bahan" and not db.acc_purchase_requests.docs
+    assert [(i["material_id"], i["qty"], i["estimated_price"]) for i in pr["items"]] == \
         [("ACC1", 6.0, 2000.0), ("ACC3", 2.0, 1500.0)]
     assert pr["total_estimated"] == 6 * 2000 + 2 * 1500
     req = db.dewi_accessory_requests.docs[0]
-    assert req["purchase_draft_number"] == pr["pr_number"] and req["items"][2]["material_id"] == "ACC3"
+    assert req["purchase_draft_number"] == pr["request_number"] and req["items"][2]["material_id"] == "ACC3"
     assert req["status"] == "allocated" and stock["ACC1"] == 4                 # stok tidak disentuh
     again = run(req_mod.create_purchase_draft("r1", {}, ADMIN_ACC))
-    assert again["already"] is True and again["pr_number"] == pr["pr_number"]
-    assert len(db.acc_purchase_requests.docs) == 1
+    assert again["already"] is True and again["pr_number"] == pr["request_number"]
+    assert len(db.dewi_procurement_requests.docs) == 1
     # draf ditolak → boleh dibuat lagi
-    pr["status"] = "Rejected"
+    pr["status"] = "rejected"
     run(req_mod.create_purchase_draft("r1", {}, ADMIN_ACC))
-    assert len(db.acc_purchase_requests.docs) == 2
+    assert len(db.dewi_procurement_requests.docs) == 2
+
+
+def test_draf_pembelian_memakai_satuan_beli_barang(db, stock, monkeypatch):
+    """Kekurangan 702 cm karet dengan satuan beli 1 roll = 2.240 cm → PR 1 roll (dibulatkan ke atas)."""
+    import routes.dewi_procurement as dp
+
+    async def _no(*a, **k):
+        return "PR-202612-0009"
+    monkeypatch.setattr(dp, "_gen_pr_number", _no)
+    karet = _mat("ACC9", "KRT", unit="cm", cost=10.0)
+    karet["uoms"] = [{"code": "cm", "factor": 1, "is_base": True},
+                     {"code": "roll", "factor": 2240, "is_purchase_default": True}]
+    db.rahaza_materials.docs.append(karet)
+    db.dewi_accessory_requests.docs = [_req(status="allocated", items=[{"material_id": "ACC9", "qty": 702}])]
+    stock.update({"ACC9": 0})
+    run(req_mod.create_purchase_draft("r1", {}, ADMIN_ACC))
+    [pr] = db.dewi_procurement_requests.docs
+    it = pr["items"][0]
+    assert (it["qty"], it["uom"], it["estimated_price"]) == (1, "roll", 22400.0)
 
 
 def test_draf_pembelian_ditolak_bila_tidak_ada_yang_kurang_atau_bukan_tim(db, stock):
@@ -324,7 +351,7 @@ def test_draf_pembelian_ditolak_bila_tidak_ada_yang_kurang_atau_bukan_tim(db, st
     stock["ACC1"] = 100
     with pytest.raises(HTTPException) as e:
         run(req_mod.create_purchase_draft("r1", {}, ADMIN_ACC))
-    assert e.value.status_code == 400 and db.acc_purchase_requests.docs == []
+    assert e.value.status_code == 400 and db.dewi_procurement_requests.docs == []
     stock["ACC1"] = 0
     with pytest.raises(HTTPException) as e:
         run(req_mod.create_purchase_draft("r1", {}, RND))

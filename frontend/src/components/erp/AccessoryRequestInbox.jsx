@@ -10,7 +10,7 @@
  * 2026-11-10 (keputusan owner): R&D bisa MEMBATALKAN permintaannya selama belum diserahkan (alasan wajib,
  * tim aksesoris dikabari); kartu ringkasan R&D hanya menghitung sampel R&D; baris yang diketik manual
  * ditandai "Belum tertaut"; stok kurang saat Tandai kirim → tawaran "Buat draf pembelian" berisi kekurangannya
- * (draf Request Pembelian Aksesoris, tetap diajukan lewat menu Pembelian).
+ * (13 Des 2026: langsung draf Permintaan Pengadaan, diajukan lewat menu Request Aksesoris di Pengadaan).
  */
 import { useState, useEffect, useMemo } from 'react';
 import { AlertTriangle, Ban, CheckCircle2, Inbox, Package, RefreshCw, Search, ShoppingCart, Trash2, Truck, XCircle } from 'lucide-react';
@@ -225,7 +225,7 @@ export default function AccessoryRequestInbox({ token, moduleId }) {
       setActionModal((p) => ({ ...p, draft: res.pr_number || '' }));
       toast.success(res.already
         ? `Draf pembelian ${res.pr_number} sudah ada untuk permintaan ini.`
-        : `Draf pembelian ${res.pr_number} dibuat. Periksa harga lalu ajukan dari menu Pembelian aksesoris.`);
+        : `Draf permintaan pengadaan ${res.pr_number} dibuat. Periksa harga lalu ajukan dari menu Request Aksesoris (Pengadaan).`);
       fetchRequests();
     } catch (e) { toast.error(e.message || 'Gagal membuat draf pembelian.'); }
     finally { setDrafting(false); }
