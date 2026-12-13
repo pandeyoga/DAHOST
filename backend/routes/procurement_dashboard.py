@@ -206,7 +206,8 @@ async def procurement_pipeline(request: Request, days: int = Query(90, ge=7, le=
         {"$group": {"_id": "$status", "n": {"$sum": 1}}},
     ]).to_list(50)
     ap_by_status = await db.rahaza_ap_invoices.aggregate([
-        {"$group": {"_id": "$status", "n": {"$sum": 1}, "value": {"$sum": "$total_amount"}}},
+        # 13 Des 2026 (Fase 1 pengadaan): field tagihan adalah `total` — `total_amount` tidak pernah ada (nilai selalu 0).
+        {"$group": {"_id": "$status", "n": {"$sum": 1}, "value": {"$sum": "$total"}}},
     ]).to_list(50)
 
     def fmt(rows):

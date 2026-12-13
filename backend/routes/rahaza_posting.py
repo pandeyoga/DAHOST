@@ -1296,7 +1296,7 @@ async def post_ap_invoice(db, invoice: dict, user: dict) -> dict:
         #                            tagihan biaya → akun beban baris tagihan.
         # Faktur lama tanpa penanda mengikuti status perusahaan saat posting.
         from core.tax_status import TREAT_CAPITALIZE, get_tax_profile, input_tax_treatment
-        treatment = invoice.get("input_tax_treatment") or input_tax_treatment(await get_tax_profile(db))
+        treatment = invoice.get("input_tax_treatment") or input_tax_treatment(await get_tax_profile(db), invoice.get("issue_date"))
         if treatment == TREAT_CAPITALIZE:
             is_gr = invoice.get("source") == "gr" or bool(invoice.get("gr_ids"))
             cap_code = mapping.get("debit_price_variance") if is_gr else exp_default
@@ -1336,7 +1336,7 @@ async def _post_ap_invoice_from_gr(db, invoice: dict, user: dict, *, mapping: di
     from core.tax_status import TREAT_CAPITALIZE, get_tax_profile, input_tax_treatment
     inv_id = invoice.get("id")
     source_ref = f"ap:{inv_id}"
-    treatment = invoice.get("input_tax_treatment") or input_tax_treatment(await get_tax_profile(db))
+    treatment = invoice.get("input_tax_treatment") or input_tax_treatment(await get_tax_profile(db), invoice.get("issue_date"))
     capitalize = treatment == TREAT_CAPITALIZE
 
     async def _fail(msg: str) -> dict:

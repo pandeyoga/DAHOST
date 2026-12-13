@@ -168,7 +168,7 @@ SOURCE_RULES = {
                           'field': 'approval_status', 'open': ['pending']},
     'kasbon_review':     {'collection': 'dewi_kasbon_requests', 'field': 'status', 'open': ['submitted']},
     'kasbon_disburse':   {'collection': 'dewi_kasbon_requests', 'field': 'status', 'open': ['hr_approved']},
-    'ap_invoice':        {'collection': 'rahaza_ap_invoices', 'field': 'status', 'open': ['sent', 'partial_paid']},
+    'ap_invoice':        {'collection': 'rahaza_ap_invoices', 'field': 'status', 'open': ['sent', 'partial_paid', 'overdue']},
     'payroll_cancel':    {'collection': 'rahaza_payroll_runs', 'field': 'cancel_request.status', 'open': ['pending']},
     # 30 Nov 2026 (owner): alur gaji — diajukan HR menunggu dicek Accounting; dicek menunggu persetujuan final pemilik.
     'payroll_check':     {'collection': 'rahaza_payroll_runs', 'field': 'status', 'open': ['submitted']},
