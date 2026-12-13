@@ -23,6 +23,10 @@ def test_ringkas_bayar_manual_per_penjahit():
     out = ringkas_bayar_manual(baris, {"m1", "m2", "m3", "m4"}, {"2-1110-0001": "V1", "2-1110-0009": "V9"})
     assert out == {"V1": {"akun": "2-1110-0001", "jumlah": 1500000.0, "baris": 2},
                    "": {"akun": "2-1110", "jumlah": 200000.0, "baris": 1}}
+    # 14 Des 2026: yang sudah ditautkan ke tagihan & upah sebelum cutoff yang sudah dibukukan tidak dihitung lagi
+    out = ringkas_bayar_manual(baris, {"m1", "m2", "m3", "m4"}, {"2-1110-0001": "V1", "2-1110-0009": "V9"},
+                               {"m1": 1000000}, {"2-1110-0001": 500000, "2-1110": 200000})
+    assert out == {}
 
 
 def test_bagi_bayar_manual_terlama_dulu_sisanya_upah_sebelum_cutoff():
