@@ -174,18 +174,28 @@ async def _tagihan_hidup(db, vendor_id: str | None = None, *, lunas_po_ids=None)
 SUMBER_MANUAL = ('', 'manual', 'journal', 'manual_journal')
 
 
-def ringkas_bayar_manual(baris: list, manual_je: set, akun_vendor: dict) -> dict:
-    """Murni: baris jurnal akun hutang CMT (2-111x) yang berasal dari JURNAL MANUAL → {vendor_id: {akun, jumlah, baris}}.
-    Akun induk / akun tanpa penjahit masuk kunci ''. Hanya debit bersih ≥ Rp1 yang dilaporkan."""
-    out: dict = {}
+def ringkas_bayar_manual(baris: list, manual_je: set, akun_vendor: dict, tertaut_per_je: dict | None = None,
+                         cutoff_per_akun: dict | None = None) -> dict:
+    """Murni: baris jurnal akun hutang CMT (2-111x) yang berasal dari JURNAL MANUAL → {vendor_id: {akun, jumlah, baris}}
+    — hanya bagian yang BELUM tertaut: dikurangi pembayaran tagihan yang sudah ditautkan ke jurnal itu
+    (`tertaut_per_je`) dan hutang upah sebelum cutoff yang sudah dibukukan (`cutoff_per_akun`, skrip 14 Des 2026).
+    Akun induk / akun tanpa penjahit masuk kunci ''. Hanya sisa ≥ Rp1 yang dilaporkan."""
+    tertaut_per_je = tertaut_per_je or {}
+    per_akun: dict = {}
     for ln in baris:
         if ln.get('je_id') not in manual_je:
             continue
         akun = ln.get('account_code') or ''
-        vid = akun_vendor.get(akun, '')
-        r = out.setdefault(vid, {'akun': akun if vid else '2-1110', 'jumlah': 0.0, 'baris': 0})
-        r['jumlah'] += _f(ln.get('debit')) - _f(ln.get('credit'))
+        r = per_akun.setdefault(akun, {'jumlah': 0.0, 'baris': 0})
+        r['jumlah'] += _f(ln.get('debit')) - _f(ln.get('credit')) - _f(tertaut_per_je.get(ln.get('je_id')))
         r['baris'] += 1
+    out: dict = {}
+    for akun, r in per_akun.items():
+        sisa = r['jumlah'] - _f((cutoff_per_akun or {}).get(akun))
+        vid = akun_vendor.get(akun, '')
+        o = out.setdefault(vid, {'akun': akun if vid else '2-1110', 'jumlah': 0.0, 'baris': 0})
+        o['jumlah'] += sisa
+        o['baris'] += r['baris']
     return {k: {**v, 'jumlah': _r2(v['jumlah'])} for k, v in out.items() if v['jumlah'] >= 0.5}
 
 
@@ -205,7 +215,18 @@ async def bayar_manual_cmt(db) -> dict:
                 {'id': {'$in': ids[i:i + 500]}, 'status': 'posted'}, {'_id': 0, 'id': 1, 'source_module': 1}):
             if str(je.get('source_module') or '').lower() in SUMBER_MANUAL:
                 manual.add(je['id'])
-    per_vendor = ringkas_bayar_manual(baris, manual, akun_vendor)
+    tertaut: dict = {}
+    async for d in db.dewi_cmt_disbursements.find(
+            {'sumber': 'jurnal_manual', 'status': {'$ne': 'voided'}}, {'_id': 0, 'gl_je_id': 1, 'amount': 1}).limit(5000):
+        tertaut[d.get('gl_je_id')] = tertaut.get(d.get('gl_je_id'), 0.0) + _f(d.get('amount'))
+    cutoff: dict = {}
+    je_cutoff = [je['id'] async for je in db.rahaza_journal_entries.find(
+        {'source_ref': {'$regex': '^cmt-upah-cutoff:'}, 'status': 'posted'}, {'_id': 0, 'id': 1}).limit(5000)]
+    if je_cutoff:
+        async for ln in db.rahaza_journal_lines.find(
+                {'je_id': {'$in': je_cutoff}, 'account_code': {'$regex': '^2-111'}}, {'_id': 0}).limit(5000):
+            cutoff[ln['account_code']] = cutoff.get(ln['account_code'], 0.0) + _f(ln.get('credit')) - _f(ln.get('debit'))
+    per_vendor = ringkas_bayar_manual(baris, manual, akun_vendor, tertaut, cutoff)
     return {'per_vendor': per_vendor, 'total': _r2(sum(v['jumlah'] for v in per_vendor.values()))}
 
 
