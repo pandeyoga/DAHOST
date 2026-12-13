@@ -34,7 +34,9 @@ PR_STATUS_LABELS = {
     "dept_approved": "Menunggu persetujuan keuangan",
     "finance_approved": "Menunggu persetujuan akhir",
     "approved": "Disetujui, menunggu PO",
-    "in_procurement": "Sudah dibuat PO",
+    "in_procurement": "Dipesan (PO terbit)",
+    "partially_received": "Diterima sebagian",
+    "received": "Diterima, menunggu lunas",
     "completed": "Selesai",
     "rejected": "Ditolak",
     "cancelled": "Dibatalkan",
@@ -45,6 +47,7 @@ PO_RECEIVE_LABELS = {
     "approved": "Dipesan, menunggu barang",
     "partially_received": "Diterima sebagian",
     "fully_received": "Diterima lengkap",
+    "closed": "Ditutup (sisa tidak dikirim)",
     "rejected": "PO ditolak",
     "cancelled": "PO dibatalkan",
 }
@@ -161,7 +164,7 @@ async def create_po_shortage_pr(db, po: dict, user: dict, body: dict | None = No
     if not body.get("force"):
         dup = await db[PR_COLL].find_one(
             {"origin": ORIGIN_PO_SHORTAGE, "production_po_id": po_id,
-             "status": {"$nin": list(PR_DEAD) + ["completed"]}},
+             "status": {"$nin": list(PR_DEAD) + ["completed", "received"]}},
             {"_id": 0, "request_number": 1, "status": 1})
         if dup:
             raise ValueError(

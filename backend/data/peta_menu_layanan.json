@@ -8320,6 +8320,10 @@
   ],
   [
    "POST",
+   "/api/rahaza/purchase-orders/x/close"
+  ],
+  [
+   "POST",
    "/api/rahaza/purchase-orders/x/create-gr"
   ],
   [
@@ -8345,6 +8349,10 @@
   [
    "POST",
    "/api/rahaza/purchase-orders/x/uang-muka/x/batal"
+  ],
+  [
+   "GET",
+   "/api/rahaza/storage-locations"
   ]
  ],
  "proc-purchase-returns": [
@@ -8441,6 +8449,10 @@
   [
    "GET",
    "/api/rahaza/shifts"
+  ],
+  [
+   "GET",
+   "/api/rahaza/storage-locations"
   ]
  ],
  "proc-scorecard": [

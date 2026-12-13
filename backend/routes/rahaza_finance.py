@@ -1420,6 +1420,9 @@ async def record_ap_payment(iid: str, request: Request):
         "post_error": None if (posting_result or {}).get("ok") else (posting_result or {}).get("error")}})
 
     out = await db.rahaza_ap_invoices.find_one({"id": iid}, {"_id": 0})
+    # 13 Des 2026 (Fase 2a): PR asal ikut "Selesai" bila barangnya diterima dan semua tagihannya lunas
+    from core import pengadaan_alur as alur
+    await alur.sinkron_pr_dari_po(db, out.get("po_ids") or [])
     out["_posting_result"] = posting_result
     out["_movement_id"] = movement_id
     out["_payment_id"] = payment_id
@@ -1439,7 +1442,11 @@ async def void_ap_payment(iid: str, pid: str, request: Request):
     """Batalkan satu pembayaran hutang pemasok (Paket 1). Izin sama dengan Bayar (`record_ap_payment`)."""
     user = await _require_fin(request)
     db = get_db()
-    return serialize_doc(await void_invoice_payment(db, "ap", iid, pid, await _void_reason(request), user))
+    out = await void_invoice_payment(db, "ap", iid, pid, await _void_reason(request), user)
+    inv = await db.rahaza_ap_invoices.find_one({"id": iid}, {"_id": 0, "po_ids": 1}) or {}
+    from core import pengadaan_alur as alur
+    await alur.sinkron_pr_dari_po(db, inv.get("po_ids") or [])   # 13 Des 2026 (Fase 2a)
+    return serialize_doc(out)
 
 
 @router.post("/ap-invoices/{iid}/status")

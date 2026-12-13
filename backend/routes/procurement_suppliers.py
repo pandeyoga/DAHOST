@@ -91,6 +91,9 @@ PAYMENT_TERMS = [
     {"value": "net45", "label": "NET 45 Hari", "days": 45},
     {"value": "net60", "label": "NET 60 Hari", "days": 60},
     {"value": "net90", "label": "NET 90 Hari", "days": 90},
+    # 13 Des 2026 (Fase 2a, owner: "kenapa tidak bisa memilih metode pembayaran"): DP sebagian di muka (persen di PO),
+    # sisanya tempo 30 hari setelah barang diterima (hari bisa diubah di PO).
+    {"value": "dp", "label": "DP + sisa tempo", "days": 30},
 ]
 PAYMENT_TERM_DAYS = {t["value"]: t["days"] for t in PAYMENT_TERMS}
 

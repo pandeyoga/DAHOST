@@ -74,7 +74,7 @@ async def procurement_overview(request: Request):
     po_draft = await _count(db, "rahaza_purchase_orders", {"status": "draft"})
     po_pending = await _count(db, "rahaza_purchase_orders", {"status": "pending_approval"})
     po_open = await _count(db, "rahaza_purchase_orders", {"status": {"$in": OPEN_PO_STATUS}})
-    po_done = await _count(db, "rahaza_purchase_orders", {"status": "fully_received"})
+    po_done = await _count(db, "rahaza_purchase_orders", {"status": {"$in": ["fully_received", "closed"]}})
 
     po_value_agg = await db.rahaza_purchase_orders.aggregate([
         {"$match": {"status": {"$nin": ["cancelled", "rejected", "draft"]},

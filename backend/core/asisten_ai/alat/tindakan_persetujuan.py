@@ -63,14 +63,15 @@ STATUS_LEMBUR = {"pending": "Menunggu persetujuan", "approved": "Disetujui", "re
                  "cancelled": "Dibatalkan"}
 STATUS_PR = {"draft": "Draf", "submitted": "Menunggu persetujuan departemen",
              "dept_approved": "Menunggu persetujuan keuangan", "finance_approved": "Menunggu persetujuan final",
-             "approved": "Disetujui", "in_procurement": "Sedang pengadaan", "completed": "Selesai",
+             "approved": "Disetujui", "in_procurement": "Dipesan", "partially_received": "Diterima sebagian",
+             "received": "Diterima", "completed": "Selesai",
              "rejected": "Ditolak", "cancelled": "Dibatalkan"}
 PR_MENUNGGU = ("submitted", "dept_approved", "finance_approved")
 STATUS_ACC = {"Draft": "Draf", "Submitted": "Menunggu persetujuan", "Approved": "Disetujui", "Rejected": "Ditolak",
               "Forwarded": "Sudah diteruskan ke Permintaan Pengadaan", "Ordered": "Sudah dipesan",
               "Received": "Sudah diterima", "Cancelled": "Dibatalkan"}
 STATUS_PO = {"draft": "Draf", "pending_approval": "Menunggu persetujuan", "approved": "Disetujui",
-             "partially_received": "Diterima sebagian", "fully_received": "Diterima penuh", "rejected": "Ditolak",
+             "partially_received": "Diterima sebagian", "fully_received": "Diterima penuh", "closed": "Ditutup", "rejected": "Ditolak",
              "cancelled": "Dibatalkan"}
 ALASAN_OVERRIDE = {"stage_role": "Anda bukan peran tahap ini", "self_approval": "Anda pembuat dokumen ini",
                    "double_stage": "Anda sudah menyetujui tahap sebelumnya",

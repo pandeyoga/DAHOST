@@ -73,7 +73,7 @@ def resolve_unit_cost(mat: dict | None) -> float:
     return _f(mat.get("unit_cost") if mat.get("unit_cost") not in (None, "") else mat.get("hpp"))
 
 
-PO_PRICE_STATUSES = ("approved", "partially_received", "fully_received")
+PO_PRICE_STATUSES = ("approved", "partially_received", "fully_received", "closed")
 
 
 async def default_receipt_cost(db, mat: dict) -> dict:

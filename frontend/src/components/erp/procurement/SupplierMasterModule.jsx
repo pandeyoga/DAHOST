@@ -61,7 +61,7 @@ const EMPTY_FORM = {
 // Status PO (kode server) → label Indonesia untuk rekap per supplier.
 const PO_STATUS_LABEL = {
   draft: 'Draf', pending_approval: 'Menunggu persetujuan', approved: 'Disetujui', sent: 'Terkirim',
-  partially_received: 'Diterima sebagian', fully_received: 'Diterima penuh', received: 'Diterima',
+  partially_received: 'Diterima sebagian', fully_received: 'Diterima penuh', closed: 'Ditutup', received: 'Diterima',
   completed: 'Selesai', closed: 'Ditutup', rejected: 'Ditolak', cancelled: 'Dibatalkan',
 };
 const labelStatusPO = (s) => PO_STATUS_LABEL[s]

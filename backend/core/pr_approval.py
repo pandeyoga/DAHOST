@@ -726,7 +726,8 @@ def po_chain(doc: dict, cfg: dict) -> list:
         keep = [s for s in stored if s in PO_STAGE_ROLES]
         if keep:
             return keep
-    full = compute_chain(doc.get("total_value"), cfg)
+    # 13 Des 2026 (Fase 2a, owner): batas persetujuan PO dihitung dari nilai TERMASUK PPN (yang dibayar).
+    full = compute_chain(doc.get("grand_total") or doc.get("total_value"), cfg)
     if doc.get("from_pr_id") and not doc.get("exceeds_pr_value"):
         return [STAGE_DEPT]
     return full

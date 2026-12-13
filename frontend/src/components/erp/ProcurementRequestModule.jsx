@@ -43,6 +43,8 @@ import { DepartmentSelect } from './hr/hrPickers';
 import { denganAlasanMerchandiser } from '@/lib/alasanMerchandiser';   // 12 Nov 2026 (K-M2)
 import { useBolehBatal } from '@/lib/batalSetuju';
 import TombolBatalSetuju from './TombolBatalSetuju';
+import { Checkbox } from '@/components/ui/checkbox';
+import { CaraBayarIsian, caraBayarPayload, LokasiKirimSelect } from './procurement/IsianPembelian';
 
 const API = process.env.REACT_APP_BACKEND_URL;
 
@@ -80,7 +82,9 @@ const STATUS_CFG = {
   dept_approved:    { label: 'Menunggu persetujuan keuangan', tone: 'warning' },
   finance_approved: { label: 'Menunggu persetujuan final',    tone: 'warning' },
   approved:         { label: 'Disetujui',                     tone: 'success' },
-  in_procurement:   { label: 'Sedang pengadaan',              tone: 'info' },
+  in_procurement:   { label: 'Dipesan',                       tone: 'info' },
+  partially_received: { label: 'Diterima sebagian',             tone: 'info' },
+  received:         { label: 'Diterima, menunggu lunas',      tone: 'success' },
   rejected:         { label: 'Ditolak',                       tone: 'danger' },
   completed:        { label: 'Selesai',                       tone: 'success' },
   cancelled:        { label: 'Dibatalkan',                    tone: 'muted' },
@@ -379,13 +383,25 @@ function CreatePRModal({ onClose, onCreated, token }) {
   );
 }
 
-// ── Form buat PO dari PR (popup standar) ─────────────────────────────────────
+// ── Form buat PO dari PR ─────────────────────────────────────────────────────
+// 13 Des 2026 (Fase 2a, keputusan owner): harga AKTUAL wajib per baris (perkiraan PR sebagai pembanding); boleh
+// memilih sebagian baris/qty (sisa bisa dipesan ke pemasok lain); data pemasok dari master (tidak diketik ulang);
+// pilih lokasi kirim & cara bayar. PO ≤ perkiraan PR + 5% langsung disetujui; lebih dari itu diajukan otomatis.
+const sisaBaris = (it) => Math.max(Number(it.qty || 0) - Number(it.qty_dipesan || 0), 0);
+const PR_TOLERANSI = 0.05;
+
 function CreatePOFromPRModal({ pr, token, onClose, onCreated }) {
-  const [form, setForm] = useState({
-    supplier_id: '', vendor_name: '', vendor_contact: '', vendor_address: '',
-    expected_delivery_date: '', notes: '',
-  });
   const [suppliers, setSuppliers] = useState([]);
+  const [supplierId, setSupplierId] = useState('');
+  const [lokasiId, setLokasiId] = useState('');
+  const [bayar, setBayar] = useState({ payment_terms: 'net30' });
+  const [ppn, setPpn] = useState(0);
+  const [tglKirim, setTglKirim] = useState(pr.needed_by || '');
+  const [notes, setNotes] = useState('');
+  const [baris, setBaris] = useState(() => (pr.items || []).filter((it) => sisaBaris(it) > 0).map((it) => ({
+    id: it.id, nama: it.name, satuan: it.uom || it.unit || '', sisa: sisaBaris(it),
+    perkiraan: Number(it.estimated_price || 0), pilih: true, qty: String(sisaBaris(it)), harga: '',
+  })));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -396,15 +412,35 @@ function CreatePOFromPRModal({ pr, token, onClose, onCreated }) {
       .catch(() => {});
   }, [token]);
 
+  const sup = suppliers.find((s) => s.id === supplierId);
+  const pilihPemasok = (sid) => {
+    const s = suppliers.find((x) => x.id === sid);
+    setSupplierId(sid);
+    setBayar({ payment_terms: s?.payment_terms || 'net30' });
+    setPpn(s ? ((s.tax_type || 'ppn') === 'ppn' ? 11 : 0) : 0);
+  };
+  const ubah = (i, patch) => setBaris((b) => b.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const dipilih = baris.filter((b) => b.pilih && Number(b.qty) > 0);
+  const nilaiPR = dipilih.reduce((a, b) => a + Number(b.qty) * b.perkiraan, 0);
+  const dpp = dipilih.reduce((a, b) => a + Number(b.qty) * Number(b.harga || 0), 0);
+  const nilaiPPN = Math.round(dpp * Number(ppn || 0) / 100);
+  const otomatis = nilaiPR > 0 && dpp <= nilaiPR * (1 + PR_TOLERANSI);
+
   const submit = async () => {
-    if (!form.supplier_id && !form.vendor_name.trim()) {
-      return setError('Pilih supplier dari Master Supplier terlebih dahulu');
-    }
+    if (!supplierId) return setError('Pilih pemasok dari Master Pemasok.');
+    if (!lokasiId) return setError('Pilih lokasi kirim (gudang tujuan).');
+    if (dipilih.length === 0) return setError('Pilih minimal satu barang dengan qty lebih dari 0.');
+    const kurang = dipilih.filter((b) => !(Number(b.harga) > 0)).map((b) => b.nama);
+    if (kurang.length) return setError(`Harga aktual belum diisi: ${kurang.join(', ')}.`);
+    const lebih = dipilih.filter((b) => Number(b.qty) > b.sisa + 1e-9).map((b) => b.nama);
+    if (lebih.length) return setError(`Qty melebihi sisa PR: ${lebih.join(', ')}.`);
     setSaving(true); setError('');
     try {
-      await axios.post(`${API}/api/procurement/requests/${pr.id}/create-po`, form, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.post(`${API}/api/procurement/requests/${pr.id}/create-po`, {
+        supplier_id: supplierId, lokasi_kirim_id: lokasiId, ...caraBayarPayload(bayar), tax_pct: Number(ppn || 0),
+        expected_delivery_date: tglKirim || null, notes,
+        items: dipilih.map((b) => ({ item_id: b.id, qty: Number(b.qty), unit_cost: Number(b.harga) })),
+      }, { headers: { Authorization: `Bearer ${token}` } });
       onCreated();
     } catch (e) {
       setError(e.response?.data?.detail || 'Gagal membuat PO');
@@ -412,69 +448,104 @@ function CreatePOFromPRModal({ pr, token, onClose, onCreated }) {
   };
 
   return (
-    <FormPopup open onClose={onClose} ukuran="pendek" testId="create-po-from-pr-modal"
+    <FormPopup open onClose={onClose} ukuran="panjang" testId="create-po-from-pr-modal"
       judul="Buat purchase order" keterangan={`Dari PR ${pr.request_number} — ${pr.title}`}
       onSimpan={submit} menyimpan={saving} galat={error} labelSimpan="Buat PO">
-      <Isian label="Supplier (master)" wajib
-        petunjuk={suppliers.length === 0 ? 'Master Supplier masih kosong. Tambahkan supplier di menu Master Supplier.' : undefined}>
-        <SmartNativeSelect
-          value={form.supplier_id}
-          onChange={(e) => {
-            const sid = e.target.value;
-            const s = suppliers.find((x) => x.id === sid);
-            // 2026-11-07 (Tahap 5): kontak & alamat ikut supplier baru (dulu mewarisi supplier sebelumnya)
-            const prevSup = suppliers.find((x) => x.id === form.supplier_id);
-            const fromPrev = (v, k) => !prevSup || v === (prevSup[k] || '');
-            setForm((p) => ({
-              ...p,
-              supplier_id: sid,
-              vendor_name: s?.name || '',
-              vendor_contact: s?.phone || (fromPrev(p.vendor_contact, 'phone') ? '' : p.vendor_contact),
-              vendor_address: s?.address || (fromPrev(p.vendor_address, 'address') ? '' : p.vendor_address),
-            }));
-          }}
-          data-testid="po-vendor-name"
-        >
-          <option value="">Pilih supplier dari master</option>
-          {suppliers.map((s) => (
-            <option key={s.id} value={s.id}>{`${s.code} — ${s.name}`}</option>
-          ))}
-        </SmartNativeSelect>
-      </Isian>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Isian label="Kontak supplier" htmlFor="po-pr-contact">
-          <Input id="po-pr-contact" placeholder="Telepon / email" value={form.vendor_contact}
-            onChange={e => setForm(p => ({ ...p, vendor_contact: e.target.value }))} />
+        <Isian label="Pemasok" wajib
+          petunjuk={suppliers.length === 0 ? 'Master Pemasok masih kosong. Tambahkan pemasok di menu Master Supplier.'
+            : sup ? `${(sup.tax_type || 'ppn') === 'ppn' ? 'Pemasok PKP' : 'Pemasok non-PKP'}${sup.address ? ` · ${sup.address}` : ''}` : undefined}>
+          <SmartNativeSelect value={supplierId} onChange={(e) => pilihPemasok(e.target.value)} data-testid="po-vendor-name">
+            <option value="">Pilih pemasok dari master</option>
+            {suppliers.map((s) => <option key={s.id} value={s.id}>{`${s.code} — ${s.name}`}</option>)}
+          </SmartNativeSelect>
+        </Isian>
+        <Isian label="Dikirim ke" wajib petunjuk="Gudang/lokasi yang menerima barang.">
+          <LokasiKirimSelect token={token} value={lokasiId} onChange={setLokasiId} id="po-pr-lokasi" />
+        </Isian>
+      </div>
+      <CaraBayarIsian value={bayar} onChange={setBayar} idPrefix="po-pr-bayar" />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Isian label="PPN" htmlFor="po-pr-ppn" petunjuk="Bawaan dari status PKP pemasok.">
+          <SmartNativeSelect id="po-pr-ppn" searchable={false} value={String(ppn)}
+            onChange={(e) => setPpn(Number(e.target.value))} data-testid="po-pr-ppn">
+            <option value="0">Tanpa PPN</option>
+            <option value="11">PPN 11%</option>
+          </SmartNativeSelect>
         </Isian>
         <Isian label="Tanggal kirim diharapkan">
-          <DatePicker value={form.expected_delivery_date} placeholder="Pilih tanggal" testId="po-pr-expected-date"
-            onChange={(v) => setForm(p => ({ ...p, expected_delivery_date: v }))} />
+          <DatePicker value={tglKirim} placeholder="Pilih tanggal" testId="po-pr-expected-date" onChange={setTglKirim} />
         </Isian>
       </div>
-      <Isian label="Alamat supplier" htmlFor="po-pr-address">
-        <Input id="po-pr-address" placeholder="Alamat lengkap supplier" value={form.vendor_address}
-          onChange={e => setForm(p => ({ ...p, vendor_address: e.target.value }))} />
-      </Isian>
-      <Isian label="Catatan" htmlFor="po-pr-notes">
-        <Textarea id="po-pr-notes" rows={2} placeholder="Instruksi tambahan untuk supplier" value={form.notes}
-          onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} />
-      </Isian>
-      {/* Pratinjau item */}
-      <div className="rounded-lg border border-[var(--glass-border)] p-3">
-        <p className="mb-2 text-xs text-muted-foreground">Item dari PR ({(pr.items || []).length} item)</p>
-        <ul className="space-y-1">
-          {(pr.items || []).map((it, i) => (
-            <li key={i} className="flex justify-between gap-2 text-sm">
-              <span className="min-w-0 text-foreground">{it.name} <span className="text-muted-foreground">× {it.qty} {it.unit}</span></span>
-              <span className="shrink-0 tabular-nums">{fmtRp(it.total_price)}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="mt-2 flex justify-between border-t border-[var(--glass-border)] pt-2 text-sm font-semibold">
-          <span>Total estimasi</span>
-          <span className="tabular-nums">{fmtRp(pr.total_estimated)}</span>
-        </div>
+      <div className="overflow-x-auto rounded-lg border border-[var(--glass-border)]">
+        <Table data-testid="po-pr-lines">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-10"><span className="sr-only">Pilih</span></TableHead>
+              <TableHead>Barang</TableHead>
+              <TableHead className="text-right">Sisa PR</TableHead>
+              <TableHead className="text-right">Qty dipesan</TableHead>
+              <TableHead className="text-right">Perkiraan PR</TableHead>
+              <TableHead className="text-right">Harga aktual</TableHead>
+              <TableHead className="text-right">Subtotal</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {baris.length === 0 && (
+              <TableRow><TableCell colSpan={7}><EmptyState title="Semua barang PR ini sudah dipesan" /></TableCell></TableRow>
+            )}
+            {baris.map((b, i) => (
+              <TableRow key={b.id}>
+                <TableCell>
+                  <Checkbox checked={b.pilih} onCheckedChange={(v) => ubah(i, { pilih: !!v })}
+                    aria-label={`Pesan ${b.nama}`} data-testid={`po-pr-pilih-${i}`} />
+                </TableCell>
+                <TableCell className="min-w-[10rem]">{b.nama}</TableCell>
+                <TableCell className="whitespace-nowrap text-right tabular-nums">{b.sisa} {b.satuan}</TableCell>
+                <TableCell className="text-right">
+                  <Input type="number" min="0" inputMode="decimal" className="ml-auto w-24 text-right" value={b.qty}
+                    disabled={!b.pilih} onChange={(e) => ubah(i, { qty: e.target.value })}
+                    aria-label={`Qty ${b.nama}`} data-testid={`po-pr-qty-${i}`} />
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-right tabular-nums text-muted-foreground">
+                  {b.perkiraan > 0 ? fmtRp(b.perkiraan) : '—'}
+                </TableCell>
+                <TableCell className="text-right">
+                  <MoneyInput className="ml-auto w-32 text-right" value={b.harga} disabled={!b.pilih}
+                    onChange={(e) => ubah(i, { harga: e.target.value })} aria-label={`Harga aktual ${b.nama}`}
+                    data-testid={`po-pr-harga-${i}`} />
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-right tabular-nums">
+                  {b.pilih ? fmtRp(Number(b.qty || 0) * Number(b.harga || 0)) : '—'}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </div>
+      <div className="grid gap-1 text-sm" data-testid="po-pr-ringkasan">
+        <div className="flex justify-between"><span className="text-muted-foreground">Perkiraan PR (baris dipilih)</span>
+          <span className="tabular-nums">{fmtRp(nilaiPR)}</span></div>
+        <div className="flex justify-between"><span className="text-muted-foreground">Nilai PO sebelum PPN</span>
+          <span className="tabular-nums">{fmtRp(dpp)}</span></div>
+        {Number(ppn) > 0 && (
+          <div className="flex justify-between"><span className="text-muted-foreground">PPN {ppn}%</span>
+            <span className="tabular-nums">{fmtRp(nilaiPPN)}</span></div>
+        )}
+        <div className="flex justify-between font-semibold"><span>Total PO</span>
+          <span className="tabular-nums">{fmtRp(dpp + nilaiPPN)}</span></div>
+      </div>
+      {dpp > 0 && (
+        <Notice tone={otomatis ? 'success' : 'warning'} testId="po-pr-persetujuan">
+          {otomatis
+            ? 'Nilai PO tidak melebihi perkiraan PR + 5%, jadi PO langsung disetujui.'
+            : `Nilai PO melebihi perkiraan PR sebesar ${fmtRp(Math.max(dpp - nilaiPR, 0))}. PO langsung diajukan dan kelebihannya perlu disetujui.`}
+        </Notice>
+      )}
+      <Isian label="Catatan untuk pemasok" htmlFor="po-pr-notes">
+        <Textarea id="po-pr-notes" rows={2} placeholder="Instruksi tambahan untuk pemasok" value={notes}
+          onChange={(e) => setNotes(e.target.value)} />
+      </Isian>
     </FormPopup>
   );
 }
@@ -626,8 +697,11 @@ function DetailModal({ item, onClose, onAction, token, focusReject = false }) {
   const canApprove = !!pr.can_approve;
   const canReject = !!pr.can_reject;
   const canSubmit = pr.status === 'draft';
-  const canComplete = pr.status === 'in_procurement';
-  const canCreatePO = pr.status === 'approved' && !pr.linked_po_number
+  // 13 Des 2026 (Fase 2a): PR boleh dipecah ke beberapa PO — tombol muncul selama masih ada sisa yang belum dipesan.
+  const prLama = !!pr.linked_po_number && !(pr.items || []).some((it) => it.qty_dipesan != null);
+  const adaSisa = !prLama && (pr.items || []).some((it) => sisaBaris(it) > 0);
+  const canComplete = ['in_procurement', 'partially_received', 'received'].includes(pr.status);
+  const canCreatePO = ['approved', 'in_procurement', 'partially_received'].includes(pr.status) && adaSisa
     && (item.kind || 'pr') === 'pr';
   // Batalkan persetujuan: hanya Permintaan Pengadaan biasa (bukan Request Pembelian Aksesoris / PO).
   const canBatal = bolehBatal && base === '/api/procurement/requests' && (item.kind || 'pr') === 'pr'
@@ -656,9 +730,10 @@ function DetailModal({ item, onClose, onAction, token, focusReject = false }) {
         {err && <Notice tone="danger" icon={AlertTriangle} testId="pr-action-error">{err}</Notice>}
 
         <dl className="divide-y divide-[var(--glass-border)]">
-          {pr.linked_po_number && (
+          {(pr.linked_pos?.length > 0 || pr.linked_po_number) && (
             <BarisDetail label="Purchase order terhubung">
-              <span className="inline-flex items-center gap-1.5 font-medium"><FileText className="h-4 w-4 text-muted-foreground" />{pr.linked_po_number}</span>
+              <span className="inline-flex flex-wrap items-center gap-1.5 font-medium"><FileText className="h-4 w-4 text-muted-foreground" />
+                {(pr.linked_pos?.length ? pr.linked_pos.map((x) => x.po_number) : [pr.linked_po_number]).join(', ')}</span>
             </BarisDetail>
           )}
           <BarisDetail label="Tipe">{TYPE_LABELS[pr.request_type] || pr.request_type || '—'}</BarisDetail>
@@ -702,6 +777,7 @@ function DetailModal({ item, onClose, onAction, token, focusReject = false }) {
                     <TableHead>Nama item</TableHead>
                     <TableHead>Spesifikasi</TableHead>
                     <TableHead className="text-right">Qty</TableHead>
+                    <TableHead className="text-right">Sudah dipesan</TableHead>
                     <TableHead className="text-right">Total</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -711,6 +787,9 @@ function DetailModal({ item, onClose, onAction, token, focusReject = false }) {
                       <TableCell className="font-medium">{it.name}</TableCell>
                       <TableCell className="text-muted-foreground">{it.specification || '—'}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{it.qty} {it.unit}</TableCell>
+                      <TableCell className="whitespace-nowrap text-right tabular-nums">
+                        {it.qty_dipesan != null ? `${Number(it.qty_dipesan)} ${it.unit || ''}` : '—'}
+                      </TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{fmtRp(it.total_price)}</TableCell>
                     </TableRow>
                   ))}

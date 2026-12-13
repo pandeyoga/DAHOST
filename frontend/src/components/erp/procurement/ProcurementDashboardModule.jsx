@@ -31,7 +31,7 @@ const STATUS_TAHAP = {
   },
   purchase_orders: {
     draft: 'Draf', pending_approval: 'Menunggu persetujuan', approved: 'Disetujui',
-    partially_received: 'Diterima sebagian', fully_received: 'Diterima penuh', rejected: 'Ditolak',
+    partially_received: 'Diterima sebagian', fully_received: 'Diterima penuh', closed: 'Ditutup', rejected: 'Ditolak',
     cancelled: 'Dibatalkan',
   },
   goods_receipts: {

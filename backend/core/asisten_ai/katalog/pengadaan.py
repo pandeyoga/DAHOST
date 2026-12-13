@@ -15,7 +15,7 @@ from core.asisten_ai.katalog_data import Akses, Dataset, Kolom
 AKSES_PO = Akses(portal=("procurement", "warehouse"), peran=("manager_produksi", "manager_keuangan"),
                  modul=("proc_po",))
 AKSES_FAKTUR = Akses(portal=("finance", "procurement"), modul=("proc_match", "fin_ap"))
-STATUS_PO = ("draft", "pending_approval", "approved", "partially_received", "fully_received", "rejected", "cancelled")
+STATUS_PO = ("draft", "pending_approval", "approved", "partially_received", "fully_received", "closed", "rejected", "cancelled")
 _I = "items."
 
 DATASET = (
