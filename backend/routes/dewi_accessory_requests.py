@@ -890,10 +890,14 @@ async def create_purchase_draft(request_id: str, body: dict = None, user: dict =
     if doc['status'] not in ('submitted', 'allocated'):
         raise HTTPException(400, 'Draf pembelian hanya untuk permintaan yang belum diserahkan.')
     if doc.get('purchase_draft_id'):
-        old = await db.acc_purchase_requests.find_one({'id': doc['purchase_draft_id']},
-                                                      {'_id': 0, 'id': 1, 'pr_number': 1, 'status': 1})
-        if old and old.get('status') not in PR_DEAD_STATUSES:
-            return {'ok': True, 'already': True, 'pr_id': old['id'], 'pr_number': old.get('pr_number', ''),
+        # 13 Des 2026 (Fase 2b, D7): draf pembelian = Permintaan Pengadaan (PR) langsung; draf lama ACC-PR tetap dikenali
+        old = (await db.dewi_procurement_requests.find_one({'id': doc['purchase_draft_id']},
+                                                           {'_id': 0, 'id': 1, 'request_number': 1, 'status': 1})
+               or await db.acc_purchase_requests.find_one({'id': doc['purchase_draft_id']},
+                                                          {'_id': 0, 'id': 1, 'pr_number': 1, 'status': 1}))
+        if old and str(old.get('status') or '').lower() not in ('rejected', 'cancelled'):
+            return {'ok': True, 'already': True, 'pr_id': old['id'],
+                    'pr_number': old.get('request_number') or old.get('pr_number', ''),
                     'pr_status': old.get('status', '')}
 
     from core import accessory_issue
@@ -910,23 +914,37 @@ async def create_purchase_draft(request_id: str, body: dict = None, user: dict =
         raise HTTPException(400, msg)
     code = doc.get('request_code') or ''
     kind = TYPE_LABELS.get(doc.get('request_type') or 'rnd_sample', 'Permintaan')
-    from routes.dewi_accessories_purchase import new_purchase_request
-    pr = await new_purchase_request(db, user, {
-        'priority': 'Urgent' if doc.get('urgent') else 'Normal',
-        'purpose': f"Kekurangan stok untuk permintaan {code}",
-        'notes': (f"Dibuat dari permintaan aksesoris {code} ({kind}, {_context(doc)}). "
-                  "Periksa jumlah, harga, dan pemasok, lalu ajukan."),
-        'items': [{
-            'acc_id': ln['material_id'], 'acc_code': ln['material_code'], 'acc_name': ln['material_name'],
-            'qty_requested': ln['short'], 'unit': ln['unit'], 'estimated_price': ln['unit_cost'],
-            'notes': f"Untuk {code}: butuh {ln['needed']:g}, stok bisa dipakai {ln['usable']:g}",
-        } for ln in short['lines']],
-        'source_type': 'accessory_request', 'source_id': doc['id'], 'source_ref': code,
-    })
+    # 13 Des 2026 (Fase 2b, D7 "satukan ke PR"): kekurangan langsung menjadi draf Permintaan Pengadaan, ditulis
+    # dalam SATUAN BELI barang (roll/pack/bungkus, dibulatkan ke atas) bila master punya satuan beli bawaan.
+    import math
+    from routes.dewi_procurement import build_pr_doc
+    mats = {m['id']: m for m in await db.rahaza_materials.find(
+        {'id': {'$in': [ln['material_id'] for ln in short['lines']]}}, {'_id': 0, 'id': 1, 'uoms': 1}).to_list(500)}
+    baris = []
+    for ln in short['lines']:
+        beli = next((r for r in (mats.get(ln['material_id']) or {}).get('uoms') or []
+                     if isinstance(r, dict) and r.get('is_purchase_default') and float(r.get('factor') or 0) > 1), None)
+        f = float(beli['factor']) if beli else 1.0
+        baris.append({
+            'material_id': ln['material_id'], 'name': ln['material_name'],
+            'qty': math.ceil(ln['short'] / f - 1e-9) if beli else ln['short'],
+            'uom': beli['code'] if beli else ln['unit'],
+            'estimated_price': round(float(ln['unit_cost'] or 0) * f, 4),
+            'notes': f"Untuk {code}: butuh {ln['needed']:g} {ln['unit']}, stok bisa dipakai {ln['usable']:g}",
+        })
+    pr = await build_pr_doc(db, user, {
+        'title': f"Kekurangan aksesoris untuk {code}",
+        'justification': (f"Dibuat dari permintaan aksesoris {code} ({kind}, {_context(doc)}). "
+                          "Periksa jumlah, harga, dan pemasok, lalu ajukan."),
+        'priority': 'urgent' if doc.get('urgent') else 'medium', 'request_type': 'bahan', 'items': baris,
+    }, origin='accessory_request')
+    pr.update({'source_type': 'accessory_request', 'source_id': doc['id'], 'source_ref': code})
+    await db.dewi_procurement_requests.insert_one(pr)
+    pr.pop('_id', None)
     await db.dewi_accessory_requests.update_one({'id': request_id}, {'$set': {
-        'purchase_draft_id': pr['id'], 'purchase_draft_number': pr.get('pr_number', ''),
+        'purchase_draft_id': pr['id'], 'purchase_draft_number': pr.get('request_number', ''),
         'purchase_draft_at': now_utc(), 'updated_at': now_utc()}})
-    return {'ok': True, 'already': False, 'pr_id': pr['id'], 'pr_number': pr.get('pr_number', ''),
+    return {'ok': True, 'already': False, 'pr_id': pr['id'], 'pr_number': pr.get('request_number', ''),
             'pr_status': pr.get('status', ''), 'lines': short['lines'], 'unlinked': short['unlinked']}
 
 

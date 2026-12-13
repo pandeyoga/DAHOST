@@ -1030,11 +1030,12 @@ export const MODULE_REGISTRY = {
   'proc-purchase-orders':  PurchaseOrderModule,
   // 2026-08-06 — pintu pengadaan HANYA tab pembelian (`allowedTabs`), supaya
   // Master/Stok/Opname/Valuasi aksesoris tetap menjadi urusan Portal Aksesoris.
-  'proc-accessory-pr':     withProps(AccessoryModule, {
-    defaultTab: 'pr',
-    allowedTabs: ['pr'],
+  // 13 Des 2026 (Fase 2b, owner "satukan ke PR"): Request Aksesoris = layar Permintaan Pengadaan yang sama,
+  // disaring ke permintaan aksesoris (dulu tab ACC-PR di modul Aksesoris dengan status yang berhenti di "Forwarded").
+  'proc-accessory-pr':     withProps(ProcurementRequestModule, {
+    asal: 'aksesoris',
     headerTitle: 'Request aksesoris',
-    headerSubtitle: 'Ajukan & pantau pembelian aksesoris (kancing, label, hangtag, kemasan) ke supplier.',
+    headerSubtitle: 'Ajukan & pantau pembelian aksesoris (kancing, label, hangtag, kemasan) — satu alur dengan Permintaan Pengadaan.',
   }),
   'proc-3way-match':       ThreeWayMatchModule,
   'proc-ap-invoices':      SupplierInvoiceModule,
@@ -1409,7 +1410,8 @@ export const MODULE_REGISTRY = {
   'accessories-internal-request': makeModuleWithTab(AccessoryModule, 'internal'),
   'accessories-inbox':            AccessoryRequestInbox,
   'accessories-loans':            makeModuleWithTab(AccessoryModule, 'pinjam'),
-  'accessories-purchase':         makeModuleWithTab(AccessoryModule, 'pr'),
+  // 13 Des 2026 (Fase 2b): tautan lama permintaan beli aksesoris → layar PR yang sama (asal aksesoris)
+  'accessories-purchase':         withProps(ProcurementRequestModule, { asal: 'aksesoris', headerTitle: 'Request aksesoris' }),
   'accessories-reports':          AccessoriesReports,
 
   // ─── Redirect stubs — backwards compatibility ──────────────────────────

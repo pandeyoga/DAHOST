@@ -956,7 +956,10 @@ const PR_STATUS_LABEL = {
   Received: 'Diterima (lama)', Cancelled: 'Dibatalkan',
 };
 
-function PurchaseRequestTab({ token, items, title, subtitle, ringkasan }) {
+// 13 Des 2026 (Fase 2b, owner "satukan ke PR"): tab ini PENSIUN — permintaan beli aksesoris memakai layar
+// Permintaan Pengadaan (menu Request Aksesoris). Diekspor hanya supaya dokumen ACC-PR lama tetap bisa dibaca
+// bila dibutuhkan; tidak lagi dipasang di tab mana pun.
+export function PurchaseRequestTab({ token, items, title, subtitle, ringkasan }) {
   const [prs, setPRs]         = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShow]   = useState(false);
@@ -1249,8 +1252,6 @@ export default function AccessoryModule({
     { id:'internal', label:'Permintaan internal', Component: RequestInternalTab,
       props: { token, items, title: judul, subtitle: sub } },
     { id:'opname',   label:'Stok opname',         Component: StokOpnameTab, props: { token } },
-    { id:'pr',       label:'Permintaan beli',     Component: PurchaseRequestTab,
-      props: { token, items, title: judul, subtitle: sub } },
     { id:'valuasi',  label:'Valuasi HPP',         Component: AccessoryValuationTab,
       props: { token, onRefreshDash: refreshAll } },
   ];

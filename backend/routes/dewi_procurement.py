@@ -28,10 +28,10 @@ from database import get_db
 from utils.counters import gen_prefixed_number
 from core.doc_number_policy import issue_number
 from auth import require_auth
-from routes.shared import require_portal
 from core import uom as _uom          # SSOT konversi satuan (INV-UOM-1/2)
 from core import bom_uom as _bom_uom  # cakupan lebar: kemasan + global + kain
 from datetime import datetime, timezone
+import re
 from typing import Optional
 import uuid
 import math
@@ -387,12 +387,16 @@ async def list_requests(
     # daripada tidak ada pengurutan sama sekali.
     sort_by: str = Query("created_at"),
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    asal: Optional[str] = None,
 ):
     user = await require_auth(request)
     db = get_db()
     query = {}
     if status:
         query["status"] = status
+    # 13 Des 2026 (Fase 2b, D7): menu Request Aksesoris = layar PR yang sama, disaring ke permintaan aksesoris
+    if asal == "aksesoris":
+        query["origin"] = {"$in": list(PR_ASAL_AKSESORIS)}
     if my_only:
         query["requested_by"] = user["id"]
     if priority:
@@ -434,7 +438,7 @@ async def list_requests(
     }
 
 
-async def _norm_pr_items(db, raw_items, *, reject_fg: bool = False):
+async def _norm_pr_items(db, raw_items, *, reject_fg: bool = False, wajib_master: bool = False):
     """Normalisasi item PR **dengan dukungan material master + satuan SSOT**.
 
     `reject_fg` (2026-11-07, Tahap 6 PG1): PR yang DIKETIK (tanpa `origin`) menolak barang jadi — barang jadi
@@ -472,6 +476,18 @@ async def _norm_pr_items(db, raw_items, *, reject_fg: bool = False):
         name = (i.get("name") or (mat or {}).get("name") or "").strip()
         if not name:
             continue
+        # 13 Des 2026 (Fase 2b): baris ASET = barang inventaris tanpa master barang (kategori aset wajib);
+        # PR Bahan / Bahan pembantu wajib memilih barang dari master (barang baru dibuat lewat "Barang baru").
+        jenis = "asset" if (i.get("item_type") == "asset" and not mat) else ("material" if mat else "bebas")
+        kategori_aset = None
+        if jenis == "asset":
+            from routes.rahaza_fixed_assets import ASSET_CATEGORIES
+            kategori_aset = str(i.get("asset_category") or "").strip().lower()
+            if kategori_aset not in ASSET_CATEGORIES:
+                raise HTTPException(400, f"Pilih kategori aset untuk {name}.")
+        elif jenis == "bebas" and wajib_master:
+            raise HTTPException(400, f"'{name}' belum ada di master barang. Pilih dari master, atau buat lewat "
+                                     "tombol Barang baru dengan spesifikasi lengkap.")
         base = _uom.base_uom_of(mat) if mat else (
             _bom_uom.norm_unit(i.get("uom") or i.get("unit")) or "pcs")
         uom_in = _bom_uom.norm_unit(i.get("uom") or i.get("unit") or base) or base
@@ -505,6 +521,8 @@ async def _norm_pr_items(db, raw_items, *, reject_fg: bool = False):
             "total_price": round(qty * price, 2),
             "suggested_supplier_id": i.get("suggested_supplier_id") or None,
             "notes": i.get("notes", ""),
+            "item_type": jenis,
+            **({"asset_category": kategori_aset} if kategori_aset else {}),
         })
     return out
 
@@ -524,7 +542,8 @@ async def build_pr_doc(db, user: dict, body: dict, *, origin: str = "",
     title = (body.get("title") or "").strip()
     if not title:
         raise HTTPException(400, "Judul permintaan wajib diisi.")
-    items = await _norm_pr_items(db, body.get("items", []), reject_fg=not origin)
+    items = await _norm_pr_items(db, body.get("items", []), reject_fg=not origin,
+                                 wajib_master=(body.get("request_type") in PR_JENIS_WAJIB_MASTER))
     if not items:
         raise HTTPException(400, "Minimal 1 item harus diisi.")
 
@@ -543,7 +562,7 @@ async def build_pr_doc(db, user: dict, body: dict, *, origin: str = "",
         "total_estimated": round(total_est, 2),
         "justification": (body.get("justification") or "").strip(),
         "priority": body.get("priority", "medium"),  # low | medium | high | urgent
-        "request_type": body.get("request_type", "asset"),  # asset | consumable | service | other
+        "request_type": body.get("request_type") or "bahan",  # bahan | bahan_pembantu | asset (+ jenis lama)
         "department": department,
         "needed_by": body.get("needed_by") or None,
         "suggested_supplier_id": body.get("suggested_supplier_id") or None,
@@ -575,7 +594,11 @@ async def create_request(request: Request):
     user = await require_auth(request)
     db = get_db()
     body = await request.json()
+    # 13 Des 2026 (Fase 2b, D7): menu Request Aksesoris memakai layar PR yang sama dan menandai asalnya
+    asal = "aksesoris" if body.get("asal") == "aksesoris" else ""
     doc = await build_pr_doc(db, user, body)
+    if asal:
+        doc["origin"] = asal
     # 12 Nov 2026 (K-M2): pengaman Merchandiser — bahan yang (menurut BOM) hanya dipakai model lambat/mati wajib
     # beralasan (HTTP 428 + `alasan_merchandiser`). Draf otomatis dari sistem (build_pr_doc langsung) tidak lewat sini.
     from core import merchandiser as mc
@@ -585,6 +608,92 @@ async def create_request(request: Request):
         doc["merchandiser_events"] = [mc.jejak("pr_bahan", temuan, alasan, user)]
     await db.dewi_procurement_requests.insert_one(doc)
     return _ser(doc)
+
+
+# ─── Barang baru & satuan beli dari Pengadaan (owner 13 Des 2026, Fase 2b) ──────────────────────────────────
+@router.post("/requests/barang-baru")
+async def buat_barang_baru(request: Request):
+    """Barang yang belum ada di master dibuat langsung dari form PR — WAJIB lengkap (jenis, kategori, kelompok,
+    nama, spesifikasi, satuan stok, satuan beli + isinya; kain: warna, lebar, gramasi). Kode dibuat otomatis.
+    Barang serupa (jenis + nama + warna sama) ditolak dan kodenya disebutkan supaya dipilih saja."""
+    from core import barang_baru as bb, material_fields, uom
+    from routes.rahaza_inventory_shared import MATERIAL_UNITS
+    user = await require_auth(request)
+    db = get_db()
+    isian, galat = bb.periksa_barang_baru(await request.json(), MATERIAL_UNITS)
+    if galat:
+        raise HTTPException(400, "Barang baru belum lengkap: " + " ".join(galat))
+    kat = await db.rahaza_material_categories.find_one(
+        {"$or": [{"id": isian["category"]}, {"code": isian["category"]}]}, {"_id": 0})
+    if not kat:
+        raise HTTPException(400, "Kategori barang tidak dikenal — pilih dari daftar.")
+    rx = {"$regex": f"^{re.escape(isian['name'])}$", "$options": "i"}
+    kembar = await db.rahaza_materials.find_one(
+        {"type": isian["type"], "name": rx, "active": {"$ne": False},
+         **({"color": {"$regex": f"^{re.escape(isian['color'])}$", "$options": "i"}} if isian["color"] else {})},
+        {"_id": 0, "code": 1, "name": 1})
+    if kembar:
+        raise HTTPException(409, f"Barang serupa sudah ada di master: {kembar.get('code')} — {kembar.get('name')}. "
+                                 "Pilih barang itu saja.")
+    awalan = bb.awalan_kode(isian["type"], isian["sub_category"])
+    kode_ada = [m.get("code") async for m in db.rahaza_materials.find(
+        {"code": {"$regex": f"^{re.escape(awalan)}"}}, {"_id": 0, "code": 1})]
+    kode = bb.kode_berikut(awalan, kode_ada)
+    try:
+        uom_patch = uom.apply_payload({"unit": isian["unit"], "purchase_uom": isian["satuan_beli"],
+                                       "uoms": bb.baris_uoms(isian["unit"], isian["satuan_beli"], isian["isi_satuan_beli"])})
+    except uom.UomError as e:
+        raise HTTPException(400, f"Satuan tidak valid: {e}")
+    doc = {
+        "id": _uid(), "code": kode, "name": isian["name"], "type": isian["type"], "unit": isian["unit"],
+        "category": kat.get("id") or kat.get("code"), "category_name": kat.get("name") or "",
+        "sub_category": isian["sub_category"],
+        **material_fields.mirror("composition", isian["spesifikasi"]),
+        "color": isian["color"], "notes": isian["notes"], "min_stock": 0.0, "unit_cost": 0.0,
+        "reorder_point": 0.0, "gsm": isian["gsm"], "width_cm": isian["width_cm"],
+        **uom_patch,
+        "active": True, "dibuat_dari": "pengadaan", "created_by": user["id"],
+        "created_by_name": user.get("name", ""), "created_at": _now(), "updated_at": _now(),
+    }
+    await db.rahaza_materials.insert_one(doc)
+    from auth import log_activity
+    await log_activity(user["id"], user.get("name", ""), "create", "rahaza.material", f"{kode} (dari Pengadaan)")
+    return _ser(doc)
+
+
+@router.post("/requests/satuan-beli")
+async def tambah_satuan_beli(request: Request):
+    """Tambah satuan beli pemasok ke barang master (mis. 1 roll = 2.240 cm) dan jadikan bawaan di PR/PO."""
+    from core import barang_baru as bb, uom
+    from routes.rahaza_inventory_shared import MATERIAL_UNITS
+    user = await require_auth(request)
+    db = get_db()
+    body = await request.json()
+    mat = await db.rahaza_materials.find_one({"id": body.get("material_id"), "active": {"$ne": False}}, {"_id": 0})
+    if not mat:
+        raise HTTPException(404, "Barang tidak ditemukan di master.")
+    kode = uom.canonical_unit(body.get("code"))
+    try:
+        isi = float(body.get("factor") or 0)
+    except (TypeError, ValueError):
+        isi = 0.0
+    if kode not in MATERIAL_UNITS:
+        raise HTTPException(400, "Pilih satuan beli dari daftar.")
+    base = uom.base_uom_of(mat)
+    if isi <= 0:
+        raise HTTPException(400, f"Isi 1 {kode} dalam {base} wajib lebih dari 0.")
+    rows, galat = bb.tambah_satuan_beli(mat.get("uoms") or [], base, kode, isi)
+    if galat:
+        raise HTTPException(409 if "sudah ada" in galat else 400, galat)
+    try:
+        patch = uom.apply_payload({"unit": base, "uoms": rows, "purchase_uom": kode}, current=mat)
+    except uom.UomError as e:
+        raise HTTPException(400, f"Satuan tidak valid: {e}")
+    await db.rahaza_materials.update_one({"id": mat["id"]}, {"$set": {**patch, "updated_at": _now()}})
+    from auth import log_activity
+    await log_activity(user["id"], user.get("name", ""), "update", "rahaza.material",
+                       f"{mat.get('code')}: satuan beli 1 {kode} = {isi:g} {base}")
+    return {"ok": True, "material_id": mat["id"], "purchase_unit": kode, "factor": isi, "base_unit": base}
 
 
 @router.get("/requests/{req_id}")
@@ -1198,6 +1307,7 @@ async def _create_po_from_pr_locked(db, req_id: str, request: Request, user: dic
             continue
         raw_items.append({
             "material_id": it.get("material_id") or None, "description": nama,
+            "item_type": it.get("item_type"), "asset_category": it.get("asset_category"),
             "specification": it.get("specification", ""), "uom": it.get("uom") or it.get("unit") or "pcs",
             "qty_input": qty, "unit_cost_input": harga, "notes": it.get("notes", ""),
         })
@@ -1293,15 +1403,21 @@ async def _create_po_from_pr_locked(db, req_id: str, request: Request, user: dic
 
 # ─── Supporting Data: Request Types ─────────────────────────────────────────
 # Extended request_type list (Phase 5B)
+# 13 Des 2026 (Fase 2b, keputusan owner): tiga jenis utama — Bahan, Bahan pembantu, Aset/inventaris. Jenis lama
+# tetap dikenali (PR lama) tetapi ditandai `lama` dan tidak ditawarkan lagi di form.
+PR_JENIS_WAJIB_MASTER = ('bahan', 'bahan_pembantu')
+PR_ASAL_AKSESORIS = ('aksesoris', 'accessory_pr', 'accessory_request', 'po_accessory_shortage')
 PROCUREMENT_REQUEST_TYPES = [
-    {'value': 'asset',        'label': 'Aset Tetap',          'description': 'Pembelian aset tetap (mesin, peralatan, furnitur, elektronik)'},
-    {'value': 'consumable',   'label': 'Barang Habis Pakai',  'description': 'Bahan habis pakai (ATK, bahan baku minor, supplies)'},
-    {'value': 'service',      'label': 'Jasa',                'description': 'Pengadaan jasa atau tenaga ahli'},
-    {'value': 'subscription', 'label': 'Langganan / SaaS',    'description': 'Langganan software, SaaS, atau layanan berulang'},
-    {'value': 'maintenance',  'label': 'Kontrak Maintenance',  'description': 'Kontrak maintenance/servis peralatan atau fasilitas'},
-    {'value': 'rental',       'label': 'Sewa Alat/Fasilitas', 'description': 'Sewa alat, kendaraan, atau fasilitas operasional'},
-    {'value': 'project',      'label': 'Berbasis Proyek',     'description': 'Pengadaan untuk kebutuhan proyek tertentu'},
-    {'value': 'other',        'label': 'Lainnya',             'description': 'Jenis pengadaan lainnya yang tidak termasuk kategori di atas'},
+    {'value': 'bahan',          'label': 'Bahan baku',            'description': 'Kain, aksesoris, benang, kemasan untuk produksi'},
+    {'value': 'bahan_pembantu', 'label': 'Bahan pembantu & ATK',  'description': 'Kertas pola, amplas, perlengkapan kerja, alat tulis'},
+    {'value': 'asset',        'label': 'Aset / inventaris',   'description': 'Mesin, peralatan, furnitur, komputer — tercatat di Manajemen Aset saat diterima'},
+    {'value': 'consumable',   'label': 'Barang Habis Pakai',  'description': 'Bahan habis pakai (ATK, bahan baku minor, supplies)', 'lama': True},
+    {'value': 'service',      'label': 'Jasa',                'description': 'Pengadaan jasa atau tenaga ahli', 'lama': True},
+    {'value': 'subscription', 'label': 'Langganan / SaaS',    'description': 'Langganan software, SaaS, atau layanan berulang', 'lama': True},
+    {'value': 'maintenance',  'label': 'Kontrak Maintenance',  'description': 'Kontrak maintenance/servis peralatan atau fasilitas', 'lama': True},
+    {'value': 'rental',       'label': 'Sewa Alat/Fasilitas', 'description': 'Sewa alat, kendaraan, atau fasilitas operasional', 'lama': True},
+    {'value': 'project',      'label': 'Berbasis Proyek',     'description': 'Pengadaan untuk kebutuhan proyek tertentu', 'lama': True},
+    {'value': 'other',        'label': 'Lainnya',             'description': 'Jenis pengadaan lainnya yang tidak termasuk kategori di atas', 'lama': True},
 ]
 
 
@@ -1312,5 +1428,6 @@ async def get_request_types(request: Request):
     Digunakan untuk dropdown di form buat PR.
     RBAC read-guard (BUG-AUTH-1): butuh akses portal finance/assets/management.
     """
-    await require_portal(request, "finance", "assets", "management")
+    # 13 Des 2026 (Fase 2b): daftar label read-only — semua yang bisa membuat PR boleh membacanya (dulu Pengadaan 403)
+    await require_auth(request)
     return {'items': PROCUREMENT_REQUEST_TYPES}

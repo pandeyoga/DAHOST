@@ -8012,126 +8012,6 @@
  "proc-accessory-pr": [
   [
    "GET",
-   "/api/acc/dashboard"
-  ],
-  [
-   "GET",
-   "/api/acc/divisions"
-  ],
-  [
-   "GET",
-   "/api/acc/items"
-  ],
-  [
-   "POST",
-   "/api/acc/items"
-  ],
-  [
-   "DELETE",
-   "/api/acc/items/x"
-  ],
-  [
-   "PUT",
-   "/api/acc/items/x"
-  ],
-  [
-   "POST",
-   "/api/acc/opname/x"
-  ],
-  [
-   "POST",
-   "/api/acc/opname/x/x"
-  ],
-  [
-   "GET",
-   "/api/acc/purchase-requests"
-  ],
-  [
-   "POST",
-   "/api/acc/purchase-requests"
-  ],
-  [
-   "POST",
-   "/api/acc/purchase-requests/x/x"
-  ],
-  [
-   "POST",
-   "/api/acc/stock/issue"
-  ],
-  [
-   "POST",
-   "/api/acc/stock/receive"
-  ],
-  [
-   "GET",
-   "/api/acc/stock/receive-price/x"
-  ],
-  [
-   "POST",
-   "/api/acc/stock/scrap"
-  ],
-  [
-   "GET",
-   "/api/acc/valuation"
-  ],
-  [
-   "GET",
-   "/api/acc/valuation/cost-history"
-  ],
-  [
-   "GET",
-   "/api/acc/valuation/export"
-  ],
-  [
-   "GET",
-   "/api/acc/valuation/movements"
-  ],
-  [
-   "GET",
-   "/api/acc/valuation/report-schedule"
-  ],
-  [
-   "PUT",
-   "/api/acc/valuation/report-schedule"
-  ],
-  [
-   "POST",
-   "/api/acc/valuation/report-schedule/send-now"
-  ],
-  [
-   "POST",
-   "/api/acc/valuation/set-cost"
-  ],
-  [
-   "GET",
-   "/api/acc/valuation/unvalued-digest"
-  ],
-  [
-   "POST",
-   "/api/acc/valuation/unvalued-digest/send"
-  ],
-  [
-   "GET",
-   "/api/dewi/accessory-requests"
-  ],
-  [
-   "POST",
-   "/api/dewi/accessory-requests"
-  ],
-  [
-   "POST",
-   "/api/dewi/accessory-requests/x/allocate"
-  ],
-  [
-   "POST",
-   "/api/dewi/accessory-requests/x/deliver"
-  ],
-  [
-   "POST",
-   "/api/dewi/accessory-requests/x/reject"
-  ],
-  [
-   "GET",
    "/api/dewi/org/positions"
   ],
   [
@@ -8144,7 +8024,39 @@
   ],
   [
    "GET",
-   "/api/portal-saya/me/employee"
+   "/api/procurement/dashboard"
+  ],
+  [
+   "GET",
+   "/api/procurement/inbox"
+  ],
+  [
+   "GET",
+   "/api/procurement/price-lookup"
+  ],
+  [
+   "GET",
+   "/api/procurement/request-types"
+  ],
+  [
+   "GET",
+   "/api/procurement/requests"
+  ],
+  [
+   "POST",
+   "/api/procurement/requests"
+  ],
+  [
+   "POST",
+   "/api/procurement/requests/barang-baru"
+  ],
+  [
+   "POST",
+   "/api/procurement/requests/satuan-beli"
+  ],
+  [
+   "POST",
+   "/api/procurement/requests/x/create-po"
   ],
   [
    "GET",
@@ -8156,15 +8068,11 @@
   ],
   [
    "GET",
-   "/api/rahaza/material-categories"
+   "/api/rahaza/materials"
   ],
   [
    "GET",
    "/api/rahaza/materials/uom-options"
-  ],
-  [
-   "POST",
-   "/api/rahaza/materials/x/rebase-uom"
   ],
   [
    "GET",
@@ -8176,51 +8084,7 @@
   ],
   [
    "GET",
-   "/api/wms/locations/x/label-pdf"
-  ],
-  [
-   "POST",
-   "/api/wms/opname3/count"
-  ],
-  [
-   "POST",
-   "/api/wms/opname3/line"
-  ],
-  [
-   "GET",
-   "/api/wms/opname3/locations"
-  ],
-  [
-   "GET",
-   "/api/wms/opname3/resolve-bin"
-  ],
-  [
-   "POST",
-   "/api/wms/opname3/roll-undo"
-  ],
-  [
-   "POST",
-   "/api/wms/opname3/scan"
-  ],
-  [
-   "POST",
-   "/api/wms/opname3/scan-undo"
-  ],
-  [
-   "GET",
-   "/api/wms/opname3/sessions"
-  ],
-  [
-   "POST",
-   "/api/wms/opname3/sessions"
-  ],
-  [
-   "GET",
-   "/api/wms/opname3/sessions/x"
-  ],
-  [
-   "POST",
-   "/api/wms/opname3/x"
+   "/api/rahaza/storage-locations"
   ]
  ],
  "proc-ap-invoices": [
@@ -8421,6 +8285,14 @@
   [
    "POST",
    "/api/procurement/requests"
+  ],
+  [
+   "POST",
+   "/api/procurement/requests/barang-baru"
+  ],
+  [
+   "POST",
+   "/api/procurement/requests/satuan-beli"
   ],
   [
    "POST",

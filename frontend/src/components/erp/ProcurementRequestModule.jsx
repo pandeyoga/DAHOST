@@ -45,6 +45,7 @@ import { useBolehBatal } from '@/lib/batalSetuju';
 import TombolBatalSetuju from './TombolBatalSetuju';
 import { Checkbox } from '@/components/ui/checkbox';
 import { CaraBayarIsian, caraBayarPayload, LokasiKirimSelect } from './procurement/IsianPembelian';
+import { BarangBaruPopup, SatuanBeliPopup } from './procurement/BarangBaruPopup';
 
 const API = process.env.REACT_APP_BACKEND_URL;
 
@@ -90,8 +91,14 @@ const STATUS_CFG = {
   cancelled:        { label: 'Dibatalkan',                    tone: 'muted' },
 };
 
+// 13 Des 2026 (Fase 2b, keputusan owner): jenis PR baru; label jenis lama tetap untuk PR lama
+const JENIS_PR_BARU = [
+  { value: 'bahan', label: 'Bahan baku' }, { value: 'bahan_pembantu', label: 'Bahan pembantu & ATK' },
+  { value: 'asset', label: 'Aset / inventaris' },
+];
 const TYPE_LABELS = {
-  asset: 'Aset tetap', consumable: 'Barang habis pakai',
+  bahan: 'Bahan baku', bahan_pembantu: 'Bahan pembantu & ATK',
+  asset: 'Aset / inventaris', consumable: 'Barang habis pakai',
   service: 'Jasa', subscription: 'Langganan / SaaS',
   maintenance: 'Kontrak pemeliharaan', rental: 'Sewa alat/fasilitas',
   project: 'Berbasis proyek', other: 'Lainnya',
@@ -123,22 +130,33 @@ function KindBadges({ it }) {
 }
 
 // ── Form buat PR (popup standar) ─────────────────────────────────────────────
-function CreatePRModal({ onClose, onCreated, token }) {
+// 13 Des 2026 (Fase 2b): kategori aset = registri Manajemen Aset (routes.rahaza_fixed_assets.ASSET_CATEGORIES)
+const KATEGORI_ASET = [
+  ['peralatan', 'Peralatan'], ['mesin', 'Mesin'], ['it', 'Komputer & IT'], ['furnitur', 'Furnitur'],
+  ['kendaraan', 'Kendaraan'], ['bangunan', 'Bangunan'], ['tanah', 'Tanah'], ['lain-lain', 'Lain-lain'],
+];
+const barisKosong = () => ({ material_id: '', name: '', specification: '', qty: 1, unit: 'pcs', estimated_price: 0, notes: '',
+  asset_category: '' });
+
+function CreatePRModal({ onClose, onCreated, token, asal = '' }) {
   const [form, setForm] = useState({
     title: '', description: '', justification: '',
-    priority: 'medium', request_type: 'consumable', department: '',
+    priority: 'medium', request_type: 'bahan', department: '',
     request_number: '',
   });
+  const jenisAset = form.request_type === 'asset';
+  const [barangBaru, setBarangBaru] = useState(null);   // indeks baris yang membuat barang baru
+  const [satuanBeli, setSatuanBeli] = useState(null);   // indeks baris yang menambah satuan beli
   // SESI #19 — kebijakan penomoran PR (Otomatis/Manual) dibaca dari Administrasi
   // Sistem → Penomoran Dokumen. Tanpa ini, setelan MANUAL membuat PR tidak bisa
   // dibuat (backend menolak "nomor wajib diisi" atas setelan yang tak terlihat).
   const numPolicy = useDocNumberPolicy('dewi_procurement_requests.request_number', token);
-  const [items, setItems] = useState([{ material_id: '', name: '', specification: '', qty: 1, unit: 'pcs', estimated_price: 0, notes: '' }]);
+  const [items, setItems] = useState([barisKosong()]);
   const [materials, setMaterials] = useState([]);
   const [uomMap, setUomMap] = useState({});
   const [saving, setSaving] = useState(false);
   const [error, setError]   = useState('');
-  const [requestTypes, setRequestTypes] = useState(Object.entries(TYPE_LABELS).map(([value, label]) => ({ value, label })));
+  const [requestTypes, setRequestTypes] = useState(JENIS_PR_BARU);
 
   // Fetch request types dari API (Phase 5B)
   useEffect(() => {
@@ -150,7 +168,7 @@ function CreatePRModal({ onClose, onCreated, token }) {
         if (res.ok) {
           const data = await res.json();
           if (data.items?.length > 0) {
-            setRequestTypes(data.items);
+            setRequestTypes(data.items.filter((t) => !t.lama));   // jenis lama tidak ditawarkan lagi
           }
         }
       } catch {
@@ -205,7 +223,8 @@ function CreatePRModal({ onClose, onCreated, token }) {
       ...it,
       material_id: materialId,
       name: autoName(it.name) ? (mat?.name || '') : it.name,
-      unit: opt?.base_unit || mat?.unit || it.unit,
+      // 13 Des 2026 (Fase 2b): bawaan = SATUAN BELI barang (roll/pack/bungkus), bukan satuan stok
+      unit: opt?.purchase_unit || opt?.base_unit || mat?.unit || it.unit,
     } : it)));
     // Saran harga dari daftar harga supplier (harga per satuan beli)
     try {
@@ -223,7 +242,7 @@ function CreatePRModal({ onClose, onCreated, token }) {
     } catch { /* saran harga opsional */ }
   };
 
-  const addItem = () => setItems(p => [...p, { material_id: '', name: '', specification: '', qty: 1, unit: 'pcs', estimated_price: 0, notes: '' }]);
+  const addItem = () => setItems(p => [...p, barisKosong()]);
   const rmItem  = (i) => setItems(p => p.filter((_, idx) => idx !== i));
   const setItem = (i, k, v) => setItems(p => p.map((it, idx) => idx === i ? { ...it, [k]: v } : it));
 
@@ -242,6 +261,14 @@ function CreatePRModal({ onClose, onCreated, token }) {
     // oleh server dan qty 0 tersimpan sebagai 1.
     const filled = items.filter((it) => it.material_id || (it.name || '').trim());
     if (filled.length === 0) return setError('Minimal 1 item harus diisi');
+    // 13 Des 2026 (Fase 2b): PR bahan wajib barang master; PR aset wajib kategori aset
+    if (!jenisAset) {
+      const bebas = filled.findIndex((it) => !it.material_id);
+      if (bebas >= 0) return setError(`Baris ${items.indexOf(filled[bebas]) + 1}: pilih barang dari master, atau buat lewat tombol Barang baru.`);
+    } else {
+      const tanpaKat = filled.findIndex((it) => !it.asset_category);
+      if (tanpaKat >= 0) return setError(`Pilih kategori aset untuk "${filled[tanpaKat].name}".`);
+    }
     const noName = filled.findIndex((it) => !(it.name || '').trim());
     if (noName >= 0) return setError(`Nama item baris ${items.indexOf(filled[noName]) + 1} wajib diisi`);
     const noQty = filled.findIndex((it) => !(Number(it.qty) > 0));
@@ -257,8 +284,10 @@ function CreatePRModal({ onClose, onCreated, token }) {
         ...rest,
         ...extra,
         ...docNumberPayload(numPolicy, 'request_number', form.request_number),
+        ...(asal ? { asal } : {}),
         items: filled.map((it) => ({
-          material_id: it.material_id || undefined,
+          ...(jenisAset ? { item_type: 'asset', asset_category: it.asset_category } : {}),
+          material_id: jenisAset ? undefined : (it.material_id || undefined),
           name: it.name,
           specification: it.specification,
           qty: Number(it.qty) || 0,
@@ -331,13 +360,29 @@ function CreatePRModal({ onClose, onCreated, token }) {
           return (
             <div key={i} className="space-y-2 rounded-lg border border-[var(--glass-border)] p-3">
               <div className="flex gap-2">
-                <div className="min-w-0 flex-1 sm:max-w-sm">
-                  {/* 28 Nov 2026 (owner): Kategori → Jenis → Barang; baris baru memakai kategori baris sebelumnya */}
-                  <PilihBarangPembelian materials={materials} value={it.material_id}
-                    onChange={id => pickMaterial(i, id)} labelBebas="Item bebas / non-master"
-                    kategoriAwal={kategoriAwalItem(i)}
-                    testId={`pr-item-material-${i}`} />
-                </div>
+                {jenisAset ? (
+                  <div className="min-w-0 flex-1 sm:max-w-sm">
+                    {/* 13 Des 2026 (Fase 2b): aset/inventaris — tercatat di Manajemen Aset saat diterima */}
+                    <SmartNativeSelect value={it.asset_category} onChange={(e) => setItem(i, 'asset_category', e.target.value)}
+                      searchable={false} aria-label="Kategori aset" data-testid={`pr-item-asset-cat-${i}`}>
+                      <option value="">Pilih kategori aset</option>
+                      {KATEGORI_ASET.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                    </SmartNativeSelect>
+                  </div>
+                ) : (
+                  <div className="min-w-0 flex-1 space-y-1 sm:max-w-sm">
+                    {/* 28 Nov 2026 (owner): Kategori → Jenis → Barang; 13 Des 2026: tanpa ketik bebas — barang yang belum
+                        ada dibuat lewat "Barang baru" dengan spek lengkap */}
+                    <PilihBarangPembelian materials={materials} value={it.material_id}
+                      onChange={id => pickMaterial(i, id)}
+                      kategoriAwal={kategoriAwalItem(i) || (asal === 'aksesoris' ? 'Aksesoris' : '')}
+                      testId={`pr-item-material-${i}`} />
+                    <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs"
+                      onClick={() => setBarangBaru(i)} data-testid={`pr-item-barang-baru-${i}`}>
+                      <Plus />Barang baru (belum ada di master)
+                    </Button>
+                  </div>
+                )}
                 {items.length > 1 && (
                   <Button type="button" variant="ghost" size="icon" className="ml-auto" onClick={() => rmItem(i)}
                     title="Hapus item" aria-label="Hapus item" data-testid={`pr-item-remove-${i}`}>
@@ -366,6 +411,15 @@ function CreatePRModal({ onClose, onCreated, token }) {
                 <MoneyInput placeholder="Estimasi harga" aria-label="Estimasi harga" value={it.estimated_price}
                   onChange={e => setItem(i, 'estimated_price', e.target.value)} data-testid={`pr-item-price-${i}`} />
               </div>
+              {!jenisAset && it.material_id && opt && (opt.purchase_unit || opt.base_unit) === opt.base_unit && (
+                <p className="text-xs text-muted-foreground">
+                  Barang ini belum punya satuan beli pemasok.{' '}
+                  <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs"
+                    onClick={() => setSatuanBeli(i)} data-testid={`pr-item-satuan-beli-${i}`}>
+                    Tambah satuan beli (roll, pack, bungkus)
+                  </Button>
+                </p>
+              )}
               {it.material_id && opt && it.unit && it.unit !== opt.base_unit && (
                 <p className="text-xs text-muted-foreground" data-testid={`pr-item-preview-${i}`}>
                   1 {it.unit} = {f.toLocaleString('id-ID', { maximumFractionDigits: 4 })} {opt.base_unit} ⇒{' '}
@@ -379,6 +433,36 @@ function CreatePRModal({ onClose, onCreated, token }) {
           );
         })}
       </div>
+      {barangBaru !== null && (
+        <BarangBaruPopup token={token} materials={materials} onClose={() => setBarangBaru(null)}
+          onCreated={(m) => {
+            const i = barangBaru;
+            setMaterials((p) => [...p, m]);
+            setBarangBaru(null);
+            setItems((p) => p.map((it, idx) => (idx === i ? { ...it, material_id: m.id, name: m.name } : it)));
+            setTimeout(() => pickMaterial(i, m.id), 0);
+          }} />
+      )}
+      {satuanBeli !== null && items[satuanBeli]?.material_id && (
+        <SatuanBeliPopup token={token}
+          barang={materials.find((m) => m.id === items[satuanBeli].material_id) || { id: items[satuanBeli].material_id, name: items[satuanBeli].name }}
+          satuanStok={uomMap[items[satuanBeli].material_id]?.base_unit || items[satuanBeli].unit}
+          onClose={() => setSatuanBeli(null)}
+          onSaved={async (hasil) => {
+            const i = satuanBeli;
+            const mid = items[i].material_id;
+            setSatuanBeli(null);
+            setUomMap((p) => { const n = { ...p }; delete n[mid]; return n; });
+            try {
+              const r = await fetch(`${API}/api/rahaza/materials/uom-options?material_ids=${mid}`, {
+                headers: { Authorization: `Bearer ${token}` } });
+              const d = r.ok ? await r.json() : null;
+              const o = (d?.options || {})[mid];
+              if (o) setUomMap((p) => ({ ...p, [mid]: o }));
+            } catch { /* daftar satuan dimuat ulang saat barang dipilih lagi */ }
+            setItems((p) => p.map((it, idx) => (idx === i ? { ...it, unit: hasil.purchase_unit } : it)));
+          }} />
+      )}
     </FormPopup>
   );
 }
@@ -970,7 +1054,9 @@ const KOLOM_UNDUH = [
 ];
 
 // ── Main Module ───────────────────────────────────────────────────────────────
-export default function ProcurementRequestModule({ token, user, onNavigate }) {
+// 13 Des 2026 (Fase 2b, D7): `asal="aksesoris"` = menu Request Aksesoris — layar PR yang SAMA, disaring ke
+// permintaan aksesoris; PR baru dari menu itu ditandai asal aksesoris (dulu dokumen ACC-PR terpisah).
+export default function ProcurementRequestModule({ token, user, onNavigate, asal = '', headerTitle = '', headerSubtitle = '' }) {
   const [tab, setTab] = useState('all');            // all | inbox | mine
   const [stats, setStats] = useState(null);
   const [items, setItems] = useState([]);
@@ -1034,6 +1120,7 @@ export default function ProcurementRequestModule({ token, user, onNavigate }) {
     if (filterPriority) params.priority = filterPriority;
     if (search) params.search = search;
     if (tab === 'mine') params.my_only = true;
+    if (asal) params.asal = asal;
     return params;
   }, [filterStatus, filterPriority, search, tab, sort]);
 
@@ -1193,8 +1280,8 @@ export default function ProcurementRequestModule({ token, user, onNavigate }) {
   );
 
   return (
-    <PageLayout testId="procurement-module" title="Permintaan Pengadaan"
-      subtitle="Ajukan, setujui, dan pantau permintaan pembelian — jumlah tahap persetujuan mengikuti nilai permintaan."
+    <PageLayout testId="procurement-module" title={headerTitle || 'Permintaan Pengadaan'}
+      subtitle={headerSubtitle || 'Ajukan, setujui, dan pantau permintaan pembelian — jumlah tahap persetujuan mengikuti nilai permintaan.'}
       actions={<>
         {/* RC-FLOW-UX: onward — PR → Purchase Order → GRN (dulu kotak "Langkah berikutnya" selebar halaman). */}
         {typeof onNavigate === 'function' && (
@@ -1324,7 +1411,7 @@ export default function ProcurementRequestModule({ token, user, onNavigate }) {
 
       {/* Popup */}
       {showCreate && (
-        <CreatePRModal token={token} onClose={() => setShowCreate(false)}
+        <CreatePRModal token={token} asal={asal} onClose={() => setShowCreate(false)}
           onCreated={() => { setShowCreate(false); refreshAll(); }} />
       )}
       {detail && (

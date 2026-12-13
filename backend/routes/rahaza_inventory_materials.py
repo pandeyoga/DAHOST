@@ -669,6 +669,10 @@ async def materials_uom_options(request: Request, material_ids: str = "", materi
             "code": m.get("code") or "",
             "name": m.get("name") or "",
             "base_unit": base,
+            # 13 Des 2026 (Fase 2b): satuan beli bawaan (roll/pack/bungkus) — PR/PO memakai satuan ini
+            "purchase_unit": next((bom_uom.norm_unit(r.get("code")) for r in (m.get("uoms") or [])
+                                   if isinstance(r, dict) and r.get("is_purchase_default")),
+                                  bom_uom.norm_unit(m.get("purchase_uom") or base)),
             "unit_cost": float(m.get("unit_cost") or 0),
             "units": units,
             "has_fabric_dims": bool(bom_uom.fabric_kg_per_meter(m)),
