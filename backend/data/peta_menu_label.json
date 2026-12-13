@@ -251,6 +251,12 @@
    "production"
   ]
  },
+ "fin-hutang-belum-ditagih": {
+  "label": "Hutang belum ditagih",
+  "portal": [
+   "finance"
+  ]
+ },
  "fin-journal-hub": {
   "label": "Jurnal",
   "portal": [
@@ -275,6 +281,12 @@
    "finance"
   ]
  },
+ "fin-ppn-masukan": {
+  "label": "PPN masukan",
+  "portal": [
+   "finance"
+  ]
+ },
  "fin-saldo-antar-cv": {
   "label": "Saldo antar CV",
   "portal": [
@@ -289,6 +301,12 @@
  },
  "fin-settlement-queue": {
   "label": "Perjalanan Dinas",
+  "portal": [
+   "finance"
+  ]
+ },
+ "fin-tindak-lanjut-beli": {
+  "label": "Tindak lanjut pembelian",
   "portal": [
    "finance"
   ]

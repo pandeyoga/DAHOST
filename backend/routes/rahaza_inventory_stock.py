@@ -335,6 +335,12 @@ async def material_receive(request: Request):
             memo=f"Nilai ulang stok lama {mat.get('code') or material_id} oleh penerimaan manual", user=user)
     await log_activity(user["id"], user.get("name", ""), f"receive:{qty}", "rahaza.material", material_id)
     posting_result = None
+    # 13 Des 2026 (Pengadaan Fase 4): barang masuk TANPA penerimaan PO tidak boleh mengkredit "Hutang belum ditagih"
+    # (GRNI) — tidak akan pernah ada tagihan dari penerimaan yang membersihkannya. Dijurnal sebagai penyesuaian stok;
+    # pembelian wajib lewat PO → Gudang › Penerimaan.
+    mv = {**mv, "lawan_jurnal": "penyesuaian"}
+    if mv.get("id"):
+        await db.rahaza_material_movements.update_one({"id": mv["id"]}, {"$set": {"lawan_jurnal": "penyesuaian"}})
     try:
         posting_result = await post_inventory_receive(db, mv, user)
     except Exception as e:

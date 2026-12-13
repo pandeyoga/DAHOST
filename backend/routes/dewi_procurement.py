@@ -479,7 +479,17 @@ async def _norm_pr_items(db, raw_items, *, reject_fg: bool = False, wajib_master
         # 13 Des 2026 (Fase 2b): baris ASET = barang inventaris tanpa master barang (kategori aset wajib);
         # PR Bahan / Bahan pembantu wajib memilih barang dari master (barang baru dibuat lewat "Barang baru").
         jenis = "asset" if (i.get("item_type") == "asset" and not mat) else ("material" if mat else "bebas")
+        if i.get("item_type") == "service" and not mat:
+            jenis = "service"   # 13 Des 2026 (Fase 4): baris JASA (tanpa master barang, berakun biaya)
         kategori_aset = None
+        akun_biaya = ""
+        if jenis == "service":
+            akun_biaya = str(i.get("akun_biaya") or "").strip()
+            if akun_biaya:
+                acc = await db.rahaza_coa_accounts.find_one({"code": akun_biaya}, {"_id": 0, "type": 1, "is_group": 1})
+                from core.jasa_po import AKUN_BIAYA_JENIS
+                if not acc or acc.get("is_group") or str(acc.get("type") or "").upper() not in AKUN_BIAYA_JENIS:
+                    raise HTTPException(400, f"Akun biaya {akun_biaya} untuk {name} bukan akun beban.")
         if jenis == "asset":
             from routes.rahaza_fixed_assets import ASSET_CATEGORIES
             kategori_aset = str(i.get("asset_category") or "").strip().lower()
@@ -523,6 +533,7 @@ async def _norm_pr_items(db, raw_items, *, reject_fg: bool = False, wajib_master
             "notes": i.get("notes", ""),
             "item_type": jenis,
             **({"asset_category": kategori_aset} if kategori_aset else {}),
+            **({"akun_biaya": akun_biaya} if jenis == "service" else {}),
         })
     return out
 
@@ -696,6 +707,18 @@ async def tambah_satuan_beli(request: Request):
     return {"ok": True, "material_id": mat["id"], "purchase_unit": kode, "factor": isi, "base_unit": base}
 
 
+@router.get("/requests/akun-biaya-jasa")
+async def akun_biaya_jasa(request: Request):
+    """13 Des 2026 (Fase 4): pilihan akun biaya untuk baris PR Jasa (akun beban aktif, bukan grup)."""
+    await require_auth(request)
+    from core.jasa_po import AKUN_BIAYA_JENIS
+    db = get_db()
+    rows = await db.rahaza_coa_accounts.find(
+        {"active": True, "is_group": {"$ne": True}, "type": {"$in": list(AKUN_BIAYA_JENIS)}},
+        {"_id": 0, "code": 1, "name": 1, "type": 1}).sort("code", 1).to_list(500)
+    return {"items": rows}
+
+
 @router.get("/requests/{req_id}")
 async def get_request(req_id: str, request: Request):
     user = await require_auth(request)
@@ -736,7 +759,8 @@ async def update_request(req_id: str, request: Request):
         update["department"] = await canonical_department(db, body["department"])
     m_temuan, m_alasan = [], ""
     if "items" in body:
-        items = await _norm_pr_items(db, body["items"], reject_fg=not req.get("origin"))
+        items = await _norm_pr_items(db, body["items"], reject_fg=not req.get("origin"),
+                                     wajib_master=(body.get("request_type") or req.get("request_type")) in PR_JENIS_WAJIB_MASTER)
         if not items:
             raise HTTPException(400, "Minimal 1 item harus diisi.")
         update["items"] = items
@@ -1308,6 +1332,7 @@ async def _create_po_from_pr_locked(db, req_id: str, request: Request, user: dic
         raw_items.append({
             "material_id": it.get("material_id") or None, "description": nama,
             "item_type": it.get("item_type"), "asset_category": it.get("asset_category"),
+            "akun_biaya": it.get("akun_biaya") or "",
             "specification": it.get("specification", ""), "uom": it.get("uom") or it.get("unit") or "pcs",
             "qty_input": qty, "unit_cost_input": harga, "notes": it.get("notes", ""),
         })
@@ -1419,7 +1444,8 @@ PROCUREMENT_REQUEST_TYPES = [
     {'value': 'bahan_pembantu', 'label': 'Bahan pembantu & ATK',  'description': 'Kertas pola, amplas, perlengkapan kerja, alat tulis'},
     {'value': 'asset',        'label': 'Aset / inventaris',   'description': 'Mesin, peralatan, furnitur, komputer — tercatat di Manajemen Aset saat diterima'},
     {'value': 'consumable',   'label': 'Barang Habis Pakai',  'description': 'Bahan habis pakai (ATK, bahan baku minor, supplies)', 'lama': True},
-    {'value': 'service',      'label': 'Jasa',                'description': 'Pengadaan jasa atau tenaga ahli', 'lama': True},
+    # 13 Des 2026 (Fase 4): Jasa aktif lagi — baris ketik bebas + akun biaya; selesai dicatat Pengadaan di detail PO
+    {'value': 'service',      'label': 'Jasa',                'description': 'Perbaikan, ekspedisi, tenaga ahli, jahit luar — dicatat selesai di PO lalu jadi biaya'},
     {'value': 'subscription', 'label': 'Langganan / SaaS',    'description': 'Langganan software, SaaS, atau layanan berulang', 'lama': True},
     {'value': 'maintenance',  'label': 'Kontrak Maintenance',  'description': 'Kontrak maintenance/servis peralatan atau fasilitas', 'lama': True},
     {'value': 'rental',       'label': 'Sewa Alat/Fasilitas', 'description': 'Sewa alat, kendaraan, atau fasilitas operasional', 'lama': True},

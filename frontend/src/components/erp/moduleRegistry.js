@@ -84,6 +84,10 @@ const FinanceMarketplaceHub   = lazyRetry(() => import('./hubs/FinanceMarketplac
 // id menu tetap fin-ar-hub / fin-ap-hub — petunjuk tab tautan lama dibaca layar sebagai pil status awal.
 const PiutangModule           = lazyRetry(() => import('./finance/PiutangModule'));
 const HutangModule            = lazyRetry(() => import('./finance/HutangModule'));
+// 13 Des 2026 (Pengadaan Fase 4): tindak lanjut pembelian, PPN masukan, hutang belum ditagih (rekonsiliasi GRNI)
+const TindakLanjutPembelianModule = lazyRetry(() => import('./finance/TindakLanjutPembelianModule'));
+const PpnMasukanModule            = lazyRetry(() => import('./finance/PpnMasukanModule'));
+const HutangBelumDitagihModule    = lazyRetry(() => import('./finance/HutangBelumDitagihModule'));
 const FinancePnLHub           = lazyRetry(() => import('./hubs/FinancePnLHub'));
 const FinanceBalanceSheetHub  = lazyRetry(() => import('./hubs/FinanceBalanceSheetHub'));
 // Tahap 8 fase 2: Transaksi & Saldo antar CV (CV Dewi Aditya ↔ CV Sukma)
@@ -883,6 +887,9 @@ export const MODULE_REGISTRY = {
   'fin-ar-invoices':   makeRedirect('fin-ar-hub', 'invoices'),  // 11 Nov 2026 → Piutang, pil Belum lunas (dulu tab Faktur)
   'fin-ar-hub':        PiutangModule,
   'fin-ap-hub':        HutangModule,
+  'fin-tindak-lanjut-beli': TindakLanjutPembelianModule,
+  'fin-ppn-masukan':        PpnMasukanModule,
+  'fin-hutang-belum-ditagih': HutangBelumDitagihModule,
   'fin-channel-gl':    FinChannelGLMappingModule,   // P3 — Channel GL Mapping (revenue routing)
   'fin-cash':          RahazaCashAccountsModule,
   'fin-expenses':      FinanceExpenseHub,  // RC-FLOW-UX de-dup: hub ber-tab (Pengeluaran + Klaim Disbursement)

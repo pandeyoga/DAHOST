@@ -811,10 +811,42 @@ def ap_open_amount(inv: dict) -> float:
     return round(ap_remaining(inv), 2)
 
 
+async def _ppn_faktur(db, inv_id, cache: dict) -> tuple:
+    """(PPN %, dikreditkan?) faktur asal baris GR. 13 Des 2026 (Fase 4): Nota Debit atas barang yang SUDAH ditagih
+    ikut memotong PPN-nya dari hutang — dulu hanya DPP, sehingga PPN atas barang yang dikembalikan tetap terutang."""
+    if not inv_id:
+        return 0.0, False
+    if inv_id not in cache:
+        from core.tax_status import TREAT_CREDIT, get_tax_profile, input_tax_treatment
+        inv = await db.rahaza_ap_invoices.find_one(
+            {"id": inv_id}, {"_id": 0, "tax_pct": 1, "input_tax_treatment": 1, "issue_date": 1}) or {}
+        pct = _f(inv.get("tax_pct"))
+        t = inv.get("input_tax_treatment")
+        if pct > 0 and not t:
+            t = input_tax_treatment(await get_tax_profile(db), inv.get("issue_date"))
+        cache[inv_id] = (pct, (t or "") == TREAT_CREDIT)
+    return cache[inv_id]
+
+
+def _ppn(amount, pct) -> float:
+    return round(_f(amount) * _f(pct) / 100, 2) if _f(pct) > 0 and _f(amount) > 0 else 0.0
+
+
+def _baris_ppn_dn(amount: float, pct: float, kredit: bool, desc: str) -> list:
+    """Dr Hutang PPN / Cr PPN Masukan (PKP) atau selisih harga beli (non-PKP: PPN dulu masuk harga beli)."""
+    ppn = _ppn(amount, pct)
+    if ppn <= 0:
+        return []
+    return [pr._ln("ap", debit=ppn, desc=f"{desc} · PPN"),
+            pr._ln("tax_input" if kredit else "price_variance", credit=ppn, desc=f"{desc} · PPN")]
+
+
 async def _dn_ap_allocation(db, rtp: dict, gr: dict, st: str, disc) -> dict:
     """{faktur asal: potongan HUTANG} yang akan dibuat Nota Debit ini — hanya baris yang SUDAH ditagih, rumus sama
-    dengan jurnalnya (`plan_debit_note` / `plan_discount_valued`). Dihitung SEBELUM efek apa pun (baca saja)."""
+    dengan jurnalnya (`plan_debit_note` / `plan_discount_valued`) + PPN faktur asal (Fase 4). Dihitung SEBELUM efek
+    apa pun (baca saja)."""
     out: dict = {}
+    ppn_cache: dict = {}
     for ln in rtp["lines"]:
         line = _gr_line(gr, ln.get("gr_item_id"), ln["material_id"])
         inv_id = _ap_invoice_id_for(gr, line)
@@ -829,7 +861,8 @@ async def _dn_ap_allocation(db, rtp: dict, gr: dict, st: str, disc) -> dict:
                 vq = quarantine.split_valued(qty, await quarantine.valued_remaining(db, qi))[0] if qi else 0.0
             amt = round(vq * (_f(ln["gr_price"]) - _f(disc)), 2)
         if amt > 0:
-            out[inv_id] = round(out.get(inv_id, 0.0) + amt, 2)
+            pct, _kredit = await _ppn_faktur(db, inv_id, ppn_cache)
+            out[inv_id] = round(out.get(inv_id, 0.0) + amt + _ppn(amt, pct), 2)
     return out
 
 
@@ -927,6 +960,8 @@ async def _issue_debit_note_apply(db, user: dict, actor: dict, body: dict, rtp: 
     ap_code = None
     ap_by_inv: dict = {}
     out_lines = []
+    ppn_cache: dict = {}
+    ppn_total = 0.0
     for ln in rtp["lines"]:
         line = _gr_line(gr, ln.get("gr_item_id"), ln["material_id"])
         billed = pr.base_billed(gr, line)
@@ -946,7 +981,12 @@ async def _issue_debit_note_apply(db, user: dict, actor: dict, body: dict, rtp: 
             ap_amount += claim if billed else 0.0
             grni_amount += 0.0 if billed else claim
             if inv_id and claim > 0:
-                ap_by_inv[inv_id] = round(ap_by_inv.get(inv_id, 0.0) + claim, 2)
+                pct, kredit = await _ppn_faktur(db, inv_id, ppn_cache)
+                ppn = _ppn(claim, pct)
+                je_lines += _baris_ppn_dn(claim, pct, kredit, desc)
+                ap_amount += ppn
+                ppn_total += ppn
+                ap_by_inv[inv_id] = round(ap_by_inv.get(inv_id, 0.0) + claim + ppn, 2)
             info_amount += _f(ln.get("unvalued_amount"))
             dn_lines.append({"material_code": ln.get("material_code"), "material_name": ln.get("material_name"),
                              "qty": qty, "unit": ln.get("unit"), "price": H, "amount": round(qty * H, 2),
@@ -1001,7 +1041,13 @@ async def _issue_debit_note_apply(db, user: dict, actor: dict, body: dict, rtp: 
             ap_amount += cut if billed else 0.0
             grni_amount += 0.0 if billed else cut
             if inv_id:
-                ap_by_inv[inv_id] = round(ap_by_inv.get(inv_id, 0.0) + cut, 2)
+                pct, kredit = await _ppn_faktur(db, inv_id, ppn_cache)
+                ppn = _ppn(cut, pct) if billed else 0.0
+                if ppn > 0:
+                    je_lines += _baris_ppn_dn(cut, pct, kredit, desc)
+                    ap_amount += ppn
+                    ppn_total += ppn
+                ap_by_inv[inv_id] = round(ap_by_inv.get(inv_id, 0.0) + cut + ppn, 2)
         info_amount += round(uq * (H - disc), 2)
         dn_lines.append({"material_code": ln.get("material_code"), "material_name": ln.get("material_name"),
                          "qty": qty, "unit": ln.get("unit"), "price": H, "disc_price": disc,
@@ -1012,13 +1058,20 @@ async def _issue_debit_note_apply(db, user: dict, actor: dict, body: dict, rtp: 
     total = round(sum(x["amount"] for x in dn_lines), 2)
     # 2026-11-03 (saklar PKP): non-PKP → tanpa PPN retur (K11). PKP → nota retur PPN BELUM otomatis.
     from core.tax_status import get_tax_profile
-    ppn_note = ("PKP — nota retur PPN belum dibuat otomatis: terbitkan di Coretax & jurnal PPN Masukan manual"
-                if (await get_tax_profile(db)).get("pkp") else "Non-PKP — tanpa PPN retur")
+    ppn_total = round(ppn_total, 2)
+    if ppn_total > 0:
+        ppn_note = ("PPN atas barang yang sudah ditagih ikut dipotong dari hutang"
+                    + (" — terbitkan juga nota retur PPN di Coretax" if (await get_tax_profile(db)).get("pkp") else
+                       " (non-PKP: mengurangi harga beli)"))
+    else:
+        ppn_note = ("PKP — nota retur PPN belum dibuat otomatis: terbitkan di Coretax & jurnal PPN Masukan manual"
+                    if (await get_tax_profile(db)).get("pkp") else "Tanpa PPN (tagihan asal tanpa PPN / belum ditagih)")
     dn = {"id": dn_id, "dn_number": dn_number, "date": dn_date.isoformat(), "status": "issued",
           "purchase_return_id": rtp["id"], "rtp_number": rtp["rtp_number"], "settlement": st,
           "supplier_name": rtp.get("supplier_name"), "supplier_id": rtp.get("supplier_id"),
           "gr_id": rtp["gr_id"], "gr_number": rtp.get("gr_number"), "po_number": rtp.get("po_number"),
-          "lines": dn_lines, "total_amount": total, "ppn_amount": 0.0, "ppn_note": ppn_note,
+          "lines": dn_lines, "total_amount": total, "ppn_amount": ppn_total, "total_dengan_ppn": round(total + ppn_total, 2),
+          "ppn_note": ppn_note,
           "ap_amount": round(ap_amount, 2), "grni_amount": round(grni_amount, 2), "info_amount": round(info_amount, 2),
           "notes": body.get("notes") or "", "created_at": _now(), "created_by": user.get("id"),
           "created_by_name": user.get("name", "")}

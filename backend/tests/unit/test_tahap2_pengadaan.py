@@ -353,13 +353,14 @@ def test_harga_po_setelah_draf_hanya_keuangan_dengan_alasan_dan_tercatat(monkeyp
     with pytest.raises(HTTPException) as e:                          # alasan wajib
         run(rpo.change_po_line_price("PO1", "p1", Req({"unit_cost_input": 27500})))
     assert e.value.status_code == 400 and "Alasan" in e.value.detail
-    out = run(rpo.change_po_line_price("PO1", "p1", Req({"unit_cost_input": 27500, "reason": "harga naik"})))
+    # 13 Des 2026 (Fase 4): PENURUNAN harga PO yang sudah disetujui langsung berlaku (kenaikan = usulan, lihat fase 4)
+    out = run(rpo.change_po_line_price("PO1", "p1", Req({"unit_cost_input": 22500, "reason": "harga turun"})))
     it = out["items"][0]
-    assert it["unit_cost"] == 1100 and it["unit_cost_input"] == 27500 and out["total_value"] == 110000
+    assert it["unit_cost"] == 900 and it["unit_cost_input"] == 22500 and out["total_value"] == 90000
     ch = db.rahaza_purchase_orders.docs[0]["price_changes"][0]
-    assert (ch["old_unit_cost"], ch["new_unit_cost"], ch["reason"], ch["by_name"]) == (1000, 1100, "harga naik",
+    assert (ch["old_unit_cost"], ch["new_unit_cost"], ch["reason"], ch["by_name"]) == (1000, 900, "harga turun",
                                                                                        "Keuangan Uji")
-    assert db.warehouse_receiving.docs[0]["items"][0]["unit_cost"] == 1100        # GR draf ikut
+    assert db.warehouse_receiving.docs[0]["items"][0]["unit_cost"] == 900         # GR draf ikut
 
 
 def test_harga_po_draf_diisi_pengadaan_tanpa_alasan(monkeypatch):

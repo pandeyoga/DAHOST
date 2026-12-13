@@ -478,6 +478,9 @@ async def _create_ap_invoice_from_gr_locked(db, payload: CreateAPFromGRPayload, 
                 'amount': amt,
                 'gr_unit_cost': unit_cost,
                 'gr_amount': round(inv_qty * unit_cost, 2),
+                # 13 Des 2026 (Pengadaan Fase 4): baris jasa — PPN non-PKP-nya ikut ke akun biaya jasa
+                **({'item_type': 'service', 'akun_biaya': li.get('akun_biaya') or ''}
+                   if li.get('item_type') == 'service' else {}),
             })
 
     if not inv_items:

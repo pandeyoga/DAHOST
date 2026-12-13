@@ -42,6 +42,8 @@ import { PAYMENT_TERM_LABEL } from './procurement/procApi';
 import { CaraBayarIsian, caraBayarPayload, LokasiKirimSelect } from './procurement/IsianPembelian';
 import UangMukaPO from './procurement/UangMukaPO';
 import SelisihPenerimaanPO from './procurement/SelisihPenerimaanPO';
+import UsulanHargaPO from './procurement/UsulanHargaPO';
+import JasaSelesaiPopup, { barisJasaSisa } from './procurement/JasaSelesaiPopup';
 
 const STATUS_META = {
   draft:               { label: 'Draf',                tone: 'muted' },
@@ -88,6 +90,7 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
   const [formError, setFormError] = useState('');
   // 2026-11-06 (Tahap 2): ubah harga baris PO yang sudah keluar dari draf — Keuangan saja, alasan wajib
   const [priceEdit, setPriceEdit] = useState(null);   // { item, value, reason }
+  const [jasaPO, setJasaPO] = useState(null);           // 13 Des 2026 (Fase 4): popup Jasa selesai
   // SESI #19 — kebijakan penomoran PO Pembelian (Otomatis/Manual) dari Administrasi
   // Sistem → Penomoran Dokumen. PO adalah komitmen UANG: nomor bebas tidak bisa
   // diurutkan maupun dicari di arsip, jadi mode manual pun wajib mengikuti pola.
@@ -356,10 +359,14 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
       const detail = await r.json();
       // P1.C: also fetch GR audit trail in parallel
       try {
-        const [gr_r, ks_r] = await Promise.all([
+        const [gr_r, ks_r, uh_r] = await Promise.all([
           fetch(`/api/rahaza/purchase-orders/${po.id}/grs`, { headers }),
           fetch(`/api/rahaza/purchase-orders/${po.id}/selisih`, { headers }),   // 13 Des 2026 (Fase 3b)
+          fetch(`/api/rahaza/purchase-orders/${po.id}/usulan-harga`, { headers }),   // 13 Des 2026 (Fase 4)
         ]);
+        if (uh_r.ok) {
+          detail._usulanHarga = (await uh_r.json())?.items || [];
+        }
         if (gr_r.ok) {
           detail._grs = await gr_r.json();
         }
@@ -387,7 +394,9 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : `Gagal mengubah harga (HTTP ${r.status})`);
-      toast.success(`Harga ${priceEdit.item.material_name || priceEdit.item.description || 'baris'} diubah`);
+      toast.success(d.usulan_harga_baru
+        ? 'Kenaikan harga diajukan — berlaku setelah disetujui ulang.'
+        : `Harga ${priceEdit.item.material_name || priceEdit.item.description || 'baris'} diubah`);
       setPriceEdit(null);
       await openDetail(selectedPO);
       fetchList();
@@ -1060,8 +1069,14 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
             </>)}
             {(sp.status === 'approved' || sp.status === 'partially_received') && (
               <span className="text-xs text-muted-foreground" data-testid="po-detail-menunggu">
-                Menunggu barang di Gudang{sp.nomor_penerimaan ? ` · ${sp.nomor_penerimaan}` : ''}
+                {barisJasaSisa(sp).length && barisJasaSisa(sp).length === (sp.items || []).filter((x) => Number(x.qty_ordered) > Number(x.qty_received || 0)).length
+                  ? 'Menunggu jasa selesai' : 'Menunggu barang di Gudang'}{sp.nomor_penerimaan ? ` · ${sp.nomor_penerimaan}` : ''}
               </span>
+            )}
+            {(sp.status === 'approved' || sp.status === 'partially_received') && barisJasaSisa(sp).length > 0 && (
+              <Button size="sm" onClick={() => setJasaPO(sp)} data-testid="po-detail-jasa-selesai">
+                <CheckCircle2 />Jasa selesai
+              </Button>
             )}
             {sp.status === 'approved' && (
               <TombolBatalSetuju jenis="pengadaan-po" id={sp.id} onSelesai={() => { fetchList(); openDetail(sp); }} />
@@ -1298,6 +1313,10 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
             </div>
           )}
 
+          {/* 13 Des 2026 (Fase 4, K4): kenaikan harga setelah disetujui menunggu persetujuan ulang */}
+          <UsulanHargaPO token={token} po={sp} usulan={sp._usulanHarga || []}
+            onChanged={() => { fetchList(); openDetail(sp); }} />
+
           {/* 13 Des 2026 (Fase 3b): barang kurang / bermasalah dari Gudang — diputuskan Pengadaan di sini */}
           <SelisihPenerimaanPO token={token} po={sp} kasus={sp._selisih || []}
             onChanged={() => { fetchList(); openDetail(sp); }} />
@@ -1370,6 +1389,11 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
             </div>
           )}
         </DetailPopup>
+      )}
+
+      {jasaPO && (
+        <JasaSelesaiPopup token={token} po={jasaPO} onClose={() => setJasaPO(null)}
+          onSaved={() => { const po = jasaPO; setJasaPO(null); fetchList(); openDetail(po); }} />
       )}
 
       {/* 2026-11-06 (Tahap 2): ubah harga satu baris PO — formulir pendek Keuangan */}

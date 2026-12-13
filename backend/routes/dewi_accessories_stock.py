@@ -338,6 +338,12 @@ async def receive_stock(request: Request):
         await accessory_valuation.notify_unvalued(
             db, material=item, movement_type="receive", qty=qty_in_base_unit, actor=user)
     if mv and receipt_cost > 0:
+        # 13 Des 2026 (Pengadaan Fase 4): barang masuk TANPA penerimaan PO tidak boleh mengkredit "Hutang belum ditagih"
+        # (GRNI) — tidak akan pernah ada tagihan dari penerimaan yang membersihkannya. Dijurnal sebagai penyesuaian stok;
+        # pembelian wajib lewat PO → Gudang › Penerimaan.
+        mv = {**mv, "lawan_jurnal": "penyesuaian"}
+        if mv.get("id"):
+            await db.rahaza_material_movements.update_one({"id": mv["id"]}, {"$set": {"lawan_jurnal": "penyesuaian"}})
         try:
             res = await post_inventory_receive(db, mv, user)
             je = {"posted": bool(res.get("ok")), "je_id": res.get("je_id"),
