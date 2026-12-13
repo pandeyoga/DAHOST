@@ -362,6 +362,9 @@ async def _norm_po_items(db, raw_items):
         jenis_baris = {}
         if it.get("item_type") == "asset" and not mid:
             jenis_baris = {"item_type": "asset", "asset_category": it.get("asset_category") or "lain-lain"}
+        elif it.get("item_type") == "service" and not mid:
+            # 13 Des 2026 (Fase 4): baris JASA — tidak lewat Gudang; selesai dicatat Pengadaan → biaya + tagihan
+            jenis_baris = {"item_type": "service", "akun_biaya": it.get("akun_biaya") or ""}
         cleaned.append({
             "id": it.get("id") or _uid(),
             "material_id": mid,
@@ -795,6 +798,28 @@ async def change_po_line_price(po_id: str, item_id: str, request: Request):
     old_base = float(it.get("unit_cost") or 0)
     if abs(new_base - old_base) < 1e-9:
         raise HTTPException(400, "Harga baru sama dengan harga sekarang.")
+    if new_base > old_base and po.get("status") in STATUS_HARGA_NAIK_PERLU_SETUJU:
+        # 13 Des 2026 (Fase 4, K4): kenaikan harga PO yang sudah disetujui = usulan; berlaku setelah kelebihannya
+        # disetujui ulang (rantai menurut nilai kenaikan, selaras D2). Penurunan harga langsung berlaku.
+        return await _usulkan_kenaikan_harga(db, po, it, new_base, new_input, reason, user)
+    return await _terapkan_harga_baris(db, po, item_id, new_base, new_input, reason, user)
+
+
+STATUS_HARGA_NAIK_PERLU_SETUJU = ("approved", "partially_received", "fully_received")
+
+
+async def _terapkan_harga_baris(db, po: dict, item_id: str, new_base: float, new_input: float, reason: str,
+                                user: dict, ekstra: dict | None = None):
+    """Tulis harga baru satu baris PO + jejak `price_changes` + GR draf ikut (dipakai ubah harga langsung dan
+    usulan kenaikan yang sudah disetujui penuh)."""
+    po_id = po["id"]
+    items = list(po.get("items") or [])
+    idx = next((i for i, x in enumerate(items) if x.get("id") == item_id), None)
+    if idx is None:
+        raise HTTPException(404, "Baris PO tidak ditemukan.")
+    it = dict(items[idx])
+    factor = float(it.get("uom_factor") or 1) or 1.0
+    old_base = float(it.get("unit_cost") or 0)
     it.update({"unit_cost": round(new_base, 6), "unit_cost_input": round(new_input, 4),
                "subtotal": round(float(it.get("qty_ordered") or 0) * new_base, 2)})
     items[idx] = it
@@ -805,7 +830,7 @@ async def change_po_line_price(po_id: str, item_id: str, request: Request):
               "uom": it.get("uom") or it.get("base_uom") or "", "reason": reason,
               "qty_received_at_change": round(float(it.get("qty_received") or 0), 4),
               "by_id": user.get("id"), "by_name": user.get("name", ""), "by_role": user.get("role", ""),
-              "at": _now()}
+              "at": _now(), **(ekstra or {})}
     nilai = _nilai_po([{"qty_ordered": i.get("qty_ordered") or 0, "unit_cost": i.get("unit_cost") or 0} for i in items],
                       po.get("tax_pct") or 0)
     res = await db.rahaza_purchase_orders.update_one(
@@ -835,6 +860,134 @@ async def change_po_line_price(po_id: str, item_id: str, request: Request):
     await log_activity(user["id"], user.get("name", ""), "change_price", "rahaza.po",
                        f"{po.get('po_number')} · {it.get('description') or it.get('material_id')} "
                        f"{old_base:g} → {new_base:g} · {reason}")
+    out = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
+    await _enrich_po(db, out)
+    await _po_flags(db, user, [out])
+    return serialize_doc(out)
+
+
+async def _usulkan_kenaikan_harga(db, po: dict, it: dict, new_base: float, new_input: float, reason: str, user: dict):
+    """Kenaikan harga baris PO yang sudah disetujui → usulan menunggu persetujuan (belum mengubah PO)."""
+    from core.pr_approval import (PO_STAGE_LABELS, PO_STAGE_ROLES, chain_config, compute_chain,
+                                  notify_stage_approvers)
+    if any(u.get("status") == "menunggu" and u.get("po_item_id") == it.get("id") for u in po.get("usulan_harga") or []):
+        raise HTTPException(409, "Kenaikan harga baris ini masih menunggu persetujuan — putuskan dulu yang itu.")
+    factor = float(it.get("uom_factor") or 1) or 1.0
+    old_base = float(it.get("unit_cost") or 0)
+    tax = float(po.get("tax_pct") or 0)
+    kenaikan = round((new_base - old_base) * float(it.get("qty_ordered") or 0) * (1 + tax / 100), 2)
+    rantai = compute_chain(kenaikan, await chain_config(db))
+    us = {"id": _uid(), "po_item_id": it.get("id"), "description": it.get("description") or "",
+          "old_unit_cost": round(old_base, 6), "new_unit_cost": round(new_base, 6),
+          "old_unit_cost_input": round(old_base * factor, 4), "new_unit_cost_input": round(new_input, 4),
+          "uom": it.get("uom") or it.get("base_uom") or "", "reason": reason, "kenaikan": kenaikan,
+          "rantai": rantai, "tahap": rantai[0] if rantai else None, "langkah": [], "status": "menunggu",
+          "by_id": user.get("id"), "by_name": user.get("name", ""), "by_role": user.get("role", ""), "at": _now()}
+    res = await db.rahaza_purchase_orders.update_one(
+        {"id": po["id"], "status": po.get("status")},
+        {"$push": {"usulan_harga": us}, "$set": {"updated_at": _now()}})
+    if not res.matched_count:
+        raise HTTPException(409, "PO sedang diubah pengguna lain — muat ulang lalu ulangi.")
+    try:
+        await notify_stage_approvers(
+            db, {**po, "requested_by": user.get("id"), "kenaikan": kenaikan}, us["tahap"], rantai,
+            module_id="proc-purchase-orders", number=po.get("po_number", ""),
+            title=f"Kenaikan harga PO {po.get('po_number', '')}", kind_label="Kenaikan harga PO",
+            roles_map=PO_STAGE_ROLES, labels=PO_STAGE_LABELS, value_field="kenaikan")
+    except Exception as e:  # noqa: BLE001 — notifikasi tidak boleh menggagalkan usulan
+        log.warning(f"notifikasi kenaikan harga PO {po.get('po_number')} gagal: {e}")
+    await log_activity(user["id"], user.get("name", ""), "usul_kenaikan_harga", "rahaza.po",
+                       f"{po.get('po_number')} · {us['description']} {old_base:g} → {new_base:g} · {reason}")
+    out = await db.rahaza_purchase_orders.find_one({"id": po["id"]}, {"_id": 0})
+    await _enrich_po(db, out)
+    await _po_flags(db, user, [out])
+    out["usulan_harga_baru"] = us
+    return serialize_doc(out)
+
+
+async def _nilai_usulan(db, po: dict, us: dict, user: dict) -> dict:
+    """Hak user atas tahap aktif usulan kenaikan harga — gerbang yang SAMA dengan persetujuan PO."""
+    from core.pr_approval import (PO_STAGE_LABELS, PO_STAGE_ROLE_LABELS, PO_STAGE_ROLES, eval_approval,
+                                  with_department)
+    doc = {**po, "requested_by": us.get("by_id"), "approval_steps": us.get("langkah") or []}
+    return eval_approval(doc, await with_department(db, user), us.get("rantai") or [], stage=us.get("tahap"),
+                         roles_map=PO_STAGE_ROLES, labels=PO_STAGE_LABELS, role_labels=PO_STAGE_ROLE_LABELS)
+
+
+@router.get("/purchase-orders/{po_id}/usulan-harga")
+async def list_usulan_harga(po_id: str, request: Request):
+    """Usulan kenaikan harga PO ini + hak user memutuskan tahap aktifnya."""
+    from core.pr_approval import PO_STAGE_LABELS
+    user = await require_auth(request)
+    db = get_db()
+    po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
+    if not po:
+        raise HTTPException(404, "PO tidak ditemukan.")
+    out = []
+    for us in po.get("usulan_harga") or []:
+        us = dict(us)
+        us["tahap_label"] = PO_STAGE_LABELS.get(us.get("tahap"), us.get("tahap") or "")
+        if us.get("status") == "menunggu":
+            ev = await _nilai_usulan(db, po, us, user)
+            us["bisa_putuskan"], us["alasan_tidak_bisa"] = bool(ev["can_approve"]), ev.get("blocked_reason") or ""
+        out.append(us)
+    return serialize_doc({"items": out})
+
+
+@router.post("/purchase-orders/{po_id}/usulan-harga/{uid}/{aksi}")
+async def putuskan_usulan_harga(po_id: str, uid: str, aksi: str, request: Request):
+    """Setujui / tolak SATU tahap usulan kenaikan harga. Tahap terakhir disetujui → harga baru berlaku."""
+    from core.pr_approval import PO_STAGE_LABELS, next_stage_after
+    if aksi not in ("setujui", "tolak"):
+        raise HTTPException(404, "Aksi tidak dikenal.")
+    user = await require_auth(request)
+    db = get_db()
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    catatan = str((body or {}).get("comment") or (body or {}).get("catatan") or "").strip()
+    po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
+    if not po:
+        raise HTTPException(404, "PO tidak ditemukan.")
+    daftar = [dict(u) for u in po.get("usulan_harga") or []]
+    us = next((u for u in daftar if u.get("id") == uid), None)
+    if not us:
+        raise HTTPException(404, "Usulan kenaikan harga tidak ditemukan.")
+    if us.get("status") != "menunggu":
+        raise HTTPException(400, "Usulan ini sudah diputuskan.")
+    if aksi == "tolak" and len(catatan) < 3:
+        raise HTTPException(400, "Alasan penolakan wajib diisi.")
+    ev = await _nilai_usulan(db, po, us, user)
+    if not ev["can_approve"]:
+        raise HTTPException(403, ev.get("blocked_reason") or "Anda tidak berhak memutuskan tahap ini.")
+    tahap = us.get("tahap")
+    us.setdefault("langkah", []).append({
+        "stage": tahap, "action": "approved" if aksi == "setujui" else "rejected",
+        "action_label": f"{'Disetujui' if aksi == 'setujui' else 'Ditolak'} — {PO_STAGE_LABELS.get(tahap, tahap)}",
+        "actor_id": user.get("id"), "actor_name": user.get("name", ""), "comment": catatan,
+        "override": bool(ev.get("is_override")), "timestamp": _now().isoformat()})
+    nxt = next_stage_after(us.get("rantai") or [], tahap) if aksi == "setujui" else None
+    if aksi == "tolak":
+        us["status"] = "ditolak"
+    elif nxt:
+        us["tahap"] = nxt
+    else:
+        us.update({"status": "disetujui", "tahap": None})
+    res = await db.rahaza_purchase_orders.update_one({"id": po_id, "updated_at": po.get("updated_at")},
+                                                     {"$set": {"usulan_harga": daftar, "updated_at": _now()}})
+    if not res.matched_count:
+        raise HTTPException(409, "PO baru saja diubah pengguna lain — muat ulang lalu ulangi.")
+    await log_activity(user["id"], user.get("name", ""), f"kenaikan_harga:{aksi}", "rahaza.po",
+                       f"{po.get('po_number')} · {us.get('description')}")
+    if us["status"] == "disetujui":
+        fresh = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
+        if fresh.get("status") not in PRICE_LOCKED_STATUSES:
+            raise HTTPException(400, f"PO berstatus {fresh.get('status')} — harga tidak bisa diubah lagi.")
+        return await _terapkan_harga_baris(
+            db, fresh, us["po_item_id"], us["new_unit_cost"], us["new_unit_cost_input"], us.get("reason") or "",
+            user, ekstra={"by_id": us.get("by_id"), "by_name": us.get("by_name"), "by_role": us.get("by_role") or "",
+                          "usulan_id": uid, "disetujui_oleh": user.get("name", "")})
     out = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0})
     await _enrich_po(db, out)
     await _po_flags(db, user, [out])
@@ -1200,6 +1353,69 @@ async def pastikan_nomor_penerimaan(db, po_id: str) -> str:
     return po.get("nomor_penerimaan") or nomor
 
 
+# ── 13 Des 2026 (Fase 4): jasa dari PO — selesai dicatat Pengadaan (tidak lewat Gudang) ───────────────────────
+@router.post("/purchase-orders/{po_id}/jasa-selesai")
+async def catat_jasa_selesai(po_id: str, request: Request):
+    """Catat jasa yang sudah selesai dikerjakan pemasok. Body: {tanggal_transaksi?, notes?, lines:[{po_item_id, qty}]}
+    (qty satuan PO). Menjadi kedatangan ke-n di nomor penerimaan PO → jurnal Dr biaya / Cr Hutang belum ditagih →
+    qty PO & status PR → tagihan otomatis (PPN & termin dari PO)."""
+    from core import jasa_po
+    from core.tanggal_transaksi import periksa_tanggal_transaksi
+    from routes.rahaza_posting import post_jasa_diterima
+    user = await require_auth(request)
+    if not _can_manage_po(user):
+        raise HTTPException(403, "Akses ditolak: jasa selesai dicatat Pengadaan (pengelola PO).")
+    db = get_db()
+    body = await request.json()
+    res = await compute_po_remaining(db, po_id)
+    po = res["po"]
+    if not po:
+        raise HTTPException(404, "PO tidak ditemukan.")
+    if po.get("status") not in ("approved", "partially_received"):
+        raise HTTPException(400, f"PO {po.get('po_number')} tidak sedang menunggu (status {po.get('status')}).")
+    baris, galat = jasa_po.baris_jasa_selesai(res["items_remaining"], body.get("lines") or [])
+    if galat:
+        raise HTTPException(400, "Jasa belum bisa dicatat: " + " ".join(galat[:6]))
+    if not baris:
+        raise HTTPException(400, "Isi jumlah jasa yang sudah selesai minimal untuk satu baris.")
+    tgl = (await periksa_tanggal_transaksi(db, body.get("tanggal_transaksi"), sumber="inventory_receive")).isoformat()
+    kunci = await db.rahaza_purchase_orders.update_one(
+        {"id": po_id, "kedatangan_lock": {"$in": [None, ""]}},
+        {"$set": {"kedatangan_lock": user.get("id") or "x", "kedatangan_lock_at": _now()}})
+    if not kunci.matched_count:
+        raise HTTPException(409, "PO ini sedang dicatat pengguna lain. Tunggu sebentar lalu muat ulang.")
+    try:
+        induk = await pastikan_nomor_penerimaan(db, po_id)
+        ke = await db.warehouse_receiving.count_documents({"po_id": po_id, "kedatangan_ke": {"$gte": 1}}) + 1
+        for b in baris:
+            b["id"] = _uid()
+        gr = {"id": _uid(), "receipt_number": f"{induk}-{ke}", "nomor_penerimaan": induk, "kedatangan_ke": ke,
+              "source_type": "supplier", "source_ref": po.get("po_number", ""), "jenis": "jasa",
+              "supplier_name": po.get("vendor_name", ""), "supplier_id": po.get("supplier_id"),
+              "supplier_code": po.get("supplier_code"), "status": "received", "items": baris, "po_id": po_id,
+              "po_number": po.get("po_number", ""), "created_from": "jasa", "tanggal_transaksi": tgl,
+              "notes": str(body.get("notes") or "").strip(), "received_at": _now(),
+              "received_by": user.get("name", ""), "received_by_id": user.get("id"),
+              "has_unbilled_lines": True, "created_at": _now(), "updated_at": _now()}
+        await db.warehouse_receiving.insert_one(dict(gr))
+        try:
+            gl = await post_jasa_diterima(db, gr, user)
+        except Exception as e:  # noqa: BLE001 — tercatat di penerimaan (daftar Belum masuk jurnal)
+            gl = {"ok": False, "error": str(e)}
+        await db.warehouse_receiving.update_one({"id": gr["id"]}, {"$set": {
+            "gl_je_number": gl.get("je_number"), "gl_error": None if gl.get("ok") else gl.get("error")}})
+        await update_po_received_qty(db, po_id, [{"material_id": None, "po_item_id": b["po_item_id"],
+                                                  "qty": b["received_qty"]} for b in baris])
+    finally:
+        await db.rahaza_purchase_orders.update_one(
+            {"id": po_id}, {"$set": {"kedatangan_lock": None, "kedatangan_lock_at": None}})
+    from core.hutang_otomatis import tagih_penerimaan
+    await tagih_penerimaan(db, gr["id"], user)
+    await log_activity(user["id"], user.get("name", ""), "jasa_selesai", "rahaza.po",
+                       f"{gr['receipt_number']} PO {po.get('po_number', '')} Rp {jasa_po.nilai_jasa(baris):,.0f}")
+    return serialize_doc(await db.warehouse_receiving.find_one({"id": gr["id"]}, {"_id": 0}))
+
+
 # ── 13 Des 2026 (Fase 3b): kasus selisih penerimaan — diputuskan Pengadaan ─────────────────────────────────
 @router.get("/purchase-orders/{po_id}/selisih")
 async def list_selisih(po_id: str, request: Request):
@@ -1439,6 +1655,7 @@ async def compute_po_remaining(db, po_id: str) -> dict:
             "notes": it.get("notes") or "",
             "item_type": it.get("item_type") or "material",
             "asset_category": it.get("asset_category"),
+            "akun_biaya": it.get("akun_biaya") or "",
         })
         total += qty_remaining
     return {"po": po, "items_remaining": items_out, "total_remaining": round(total, 4)}

@@ -28,6 +28,7 @@ import DatePicker from '@/components/ui/date-picker';
 import TombolUnduh from '@/components/ui/tombol-unduh';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
+import TindakanTagihanPemasok from '../finance/TindakanTagihanPemasok';
 import { EP, apiGet, apiPost, fmtDate, fmtNum, fmtRp } from './procApi';
 import { PaymentHistoryList } from '../PaymentHistoryModal';
 import CashAccountSelect, { usePaymentCashAccounts } from '../SdmCashAccountSelect';
@@ -407,7 +408,7 @@ export function PayInvoiceModal({ token, inv, onClose, onPaid }) {
 }
 
 // 2026-11-04 (PANDUAN_UI G13): rincian faktur dibuka DI HALAMAN di atas daftar — dulu popup.
-export function InvoiceDetail({ inv, onClose, onSend, sending, token, onPay, onBatal }) {
+export function InvoiceDetail({ inv, onClose, onSend, sending, token, onPay, onBatal, onUbah }) {
   return (
     <DetailPanel title={`Faktur ${inv.invoice_number}`} description={inv.vendor_name} onClose={onClose} testId="ap-detail-panel"
       actions={<>
@@ -416,6 +417,8 @@ export function InvoiceDetail({ inv, onClose, onSend, sending, token, onPay, onB
           <TombolBatalSetuju jenis="fin-faktur-pemasok" id={inv.id} size="default" label="Batalkan persetujuan faktur"
             onSelesai={onBatal} />
         )}
+        {/* 13 Des 2026 (Pengadaan Fase 4): cocokkan nota pemasok, ajukan koreksi, batalkan tagihan */}
+        {onUbah && <TindakanTagihanPemasok inv={inv} token={token} onSelesai={onUbah} />}
         {onPay && canPay(inv) && (
           <Button variant="success" onClick={() => onPay(inv)} data-testid="ap-detail-pay">
             <HandCoins className="w-4 h-4" /> Bayar
@@ -454,6 +457,12 @@ export function InvoiceDetail({ inv, onClose, onSend, sending, token, onPay, onB
           <div><div className="text-xs text-muted-foreground">Jatuh tempo</div><div>{fmtDate(inv.due_date)}</div></div>
           <div><div className="text-xs text-muted-foreground">Sisa</div><div className="font-semibold tabular-nums">{fmtRp(inv.balance)}</div></div>
         </div>
+        {(inv.supplier_invoice_no || inv.supplier_faktur_number) && (
+          <p className="text-sm text-muted-foreground" data-testid="ap-detail-nota-info">
+            Nota pemasok {inv.supplier_invoice_no || '—'}
+            {inv.supplier_faktur_number ? ` · faktur pajak ${inv.supplier_faktur_number}${inv.supplier_faktur_date ? ` (${fmtDate(inv.supplier_faktur_date)})` : ''}` : ''}
+          </p>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-sm">

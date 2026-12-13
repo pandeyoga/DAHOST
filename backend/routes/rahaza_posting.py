@@ -1381,6 +1381,20 @@ async def _post_ap_invoice_from_gr(db, invoice: dict, user: dict, *, mapping: di
         lines.append({"account_code": code, "debit": a if amt > 0 else 0, "credit": a if amt < 0 else 0,
                       "description": f"{desc} - Selisih harga faktur masuk HPP ({INVENTORY_KIND_LABELS.get(kind, kind)})"})
     ppv = round(diff_total - to_inv, 2)
+    # 13 Des 2026 (Pengadaan Fase 4): PPN non-PKP atas baris JASA = bagian biaya jasa itu (akun biayanya), bukan
+    # selisih harga beli barang. Porsinya menurut nilai baris (cara yang sama dengan pembagian PPN ke barang).
+    if capitalize and tax > 0 and subtotal > 0:
+        porsi: dict = {}
+        for it in invoice.get("items") or []:
+            if it.get("item_type") == "service":
+                kode = it.get("akun_biaya") or mapping.get("debit_expense_default")
+                porsi[kode] = porsi.get(kode, 0.0) + float(it.get("amount") or 0) * tax / subtotal
+        for kode, amt in porsi.items():
+            amt = round(amt, 2)
+            if kode and amt >= 0.005:
+                lines.append({"account_code": kode, "debit": amt, "credit": 0,
+                              "description": f"{desc} - PPN jasa (non-PKP, bagian biaya)"})
+                ppv = round(ppv - amt, 2)
     if abs(ppv) >= 0.005:
         lines.append({"account_code": ppv_code, "debit": ppv if ppv > 0 else 0, "credit": -ppv if ppv < 0 else 0,
                       "description": f"{desc} - Selisih harga beli (barang sudah terpakai / tanpa master)"})
@@ -1943,6 +1957,15 @@ async def post_inventory_receive(db, movement: dict, user: dict) -> dict:
     inv_code, inv_err = inventory_account(mapping, "inventory_receive",
                                           inventory_kind(mat or movement.get("material")))
     ap_code = mapping.get("credit_ap_clearing")
+    if movement.get("lawan_jurnal") == "penyesuaian":
+        # 13 Des 2026 (Pengadaan Fase 4): barang masuk tanpa penerimaan PO (Stok / Aksesoris) → lawan = penyesuaian
+        # persediaan, BUKAN Hutang belum ditagih (tidak ada tagihan dari penerimaan yang membersihkannya).
+        ap_code = (await get_mapping(db, "inventory_adjust")).get("adjustment_expense")
+        if not ap_code:
+            result = {"ok": False, "error": "Mapping 'inventory_adjust.adjustment_expense' (akun penyesuaian "
+                                            "persediaan) belum diisi — lengkapi di Profil Posting."}
+            await _save_source_posting_result(db, "rahaza_material_movements", mv_id, result)
+            return result
     if not inv_code or not ap_code:
         result = {"ok": False, "error": inv_err or "Mapping 'inventory_receive' belum lengkap."}
         await _save_source_posting_result(db, "rahaza_material_movements", mv_id, result)
@@ -1974,6 +1997,40 @@ async def post_inventory_receive(db, movement: dict, user: dict) -> dict:
     result = await _create_posted_je(db, je_date, memo, "inventory_receive", source_ref, lines, user)
     await _save_source_posting_result(db, "rahaza_material_movements", mv_id, result)
     return result
+
+
+async def post_jasa_diterima(db, gr: dict, user: dict) -> dict:
+    """13 Des 2026 (Pengadaan Fase 4): jasa dari PO selesai → Dr akun biaya per baris / Cr Hutang belum ditagih
+    (lawan yang sama dengan barang masuk). Tagihan dari penerimaan lalu Dr GRNI / Cr Hutang usaha."""
+    source_ref = f"jasa:{gr.get('id')}"
+    existing = await _find_existing_je(db, "inventory_receive", source_ref)
+    if existing:
+        return {"ok": True, "je_id": existing["id"], "je_number": existing["je_number"], "already_posted": True}
+    grni = (await get_mapping(db, "inventory_receive")).get("credit_ap_clearing")
+    default = (await get_mapping(db, "ap_invoice")).get("debit_expense_default")
+    nomor = gr.get("receipt_number") or ""
+    lines, total = [], 0.0
+    for li in gr.get("items") or []:
+        amt = round(float(li.get("received_qty") or 0) * float(li.get("unit_cost") or 0), 2)
+        if amt <= 0:
+            continue
+        code = li.get("akun_biaya") or default
+        if not code:
+            return {"ok": False, "error": "Akun biaya jasa belum dipilih dan 'ap_invoice.debit_expense_default' kosong."}
+        lines.append({"account_code": code, "debit": amt, "credit": 0,
+                      "description": f"Jasa {nomor} · {li.get('material_name') or ''}"})
+        total = round(total + amt, 2)
+    if not grni:
+        return {"ok": False, "error": "Mapping 'inventory_receive.credit_ap_clearing' belum diisi."}
+    if total <= 0:
+        return {"ok": True, "skipped": True, "reason": "nilai 0"}
+    lines.append({"account_code": grni, "debit": 0, "credit": total, "description": f"Jasa {nomor} · PO {gr.get('po_number') or ''}"})
+    try:
+        je_date = date.fromisoformat(wib_date_of(gr.get("tanggal_transaksi") or gr.get("received_at")) or wib_date_str())
+    except Exception:
+        je_date = today_wib()
+    return await _create_posted_je(db, je_date, f"Jasa selesai {nomor} · {gr.get('supplier_name') or ''}",
+                                   "inventory_receive", source_ref, lines, user)
 
 
 async def _ic_mirror_missing(db, da_je: dict, source_ref: str) -> bool:
@@ -2392,6 +2449,9 @@ async def post_purchase_return(db, *, source_ref: str, memo: str, lines: list, u
             code, err = (cash_code or ""), "Rekening kas/bank penerima refund belum dipilih."
         elif role == "ap" and ap_code:
             code, err = ap_code, ""
+        elif role == "tax_input":   # 13 Des 2026 (Fase 4): PPN Nota Debit (PKP) — akun PPN Masukan profil faktur
+            code = str(mapping.get("tax_input") or (await get_mapping(db, "ap_invoice")).get("debit_tax_input") or "").strip()
+            err = "Akun PPN Masukan belum diisi (Profil Posting 'ap_invoice.debit_tax_input')."
         else:
             code = str(mapping.get(role) or "").strip()
             err = f"Mapping 'purchase_return.{role}' belum diisi — lengkapi di Profil Posting."

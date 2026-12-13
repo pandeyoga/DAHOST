@@ -94,7 +94,7 @@ const STATUS_CFG = {
 // 13 Des 2026 (Fase 2b, keputusan owner): jenis PR baru; label jenis lama tetap untuk PR lama
 const JENIS_PR_BARU = [
   { value: 'bahan', label: 'Bahan baku' }, { value: 'bahan_pembantu', label: 'Bahan pembantu & ATK' },
-  { value: 'asset', label: 'Aset / inventaris' },
+  { value: 'asset', label: 'Aset / inventaris' }, { value: 'service', label: 'Jasa' },
 ];
 const TYPE_LABELS = {
   bahan: 'Bahan baku', bahan_pembantu: 'Bahan pembantu & ATK',
@@ -136,7 +136,7 @@ const KATEGORI_ASET = [
   ['kendaraan', 'Kendaraan'], ['bangunan', 'Bangunan'], ['tanah', 'Tanah'], ['lain-lain', 'Lain-lain'],
 ];
 const barisKosong = () => ({ material_id: '', name: '', specification: '', qty: 1, unit: 'pcs', estimated_price: 0, notes: '',
-  asset_category: '' });
+  asset_category: '', akun_biaya: '' });
 
 function CreatePRModal({ onClose, onCreated, token, asal = '' }) {
   const [form, setForm] = useState({
@@ -145,6 +145,14 @@ function CreatePRModal({ onClose, onCreated, token, asal = '' }) {
     request_number: '',
   });
   const jenisAset = form.request_type === 'asset';
+  // 13 Des 2026 (Fase 4): PR Jasa — baris ketik bebas + akun biaya; selesai dicatat Pengadaan di detail PO
+  const jenisJasa = form.request_type === 'service';
+  const [akunBiaya, setAkunBiaya] = useState([]);
+  useEffect(() => {
+    if (!jenisJasa || akunBiaya.length) return;
+    axios.get(`${API}/api/procurement/requests/akun-biaya-jasa`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => setAkunBiaya(r.data?.items || [])).catch(() => setAkunBiaya([]));
+  }, [jenisJasa, akunBiaya.length, token]);
   const [barangBaru, setBarangBaru] = useState(null);   // indeks baris yang membuat barang baru
   const [satuanBeli, setSatuanBeli] = useState(null);   // indeks baris yang menambah satuan beli
   // SESI #19 — kebijakan penomoran PR (Otomatis/Manual) dibaca dari Administrasi
@@ -262,7 +270,9 @@ function CreatePRModal({ onClose, onCreated, token, asal = '' }) {
     const filled = items.filter((it) => it.material_id || (it.name || '').trim());
     if (filled.length === 0) return setError('Minimal 1 item harus diisi');
     // 13 Des 2026 (Fase 2b): PR bahan wajib barang master; PR aset wajib kategori aset
-    if (!jenisAset) {
+    if (jenisJasa) {
+      // jasa: nama & qty cukup; akun biaya boleh kosong (Keuangan memakai akun beban umum)
+    } else if (!jenisAset) {
       const bebas = filled.findIndex((it) => !it.material_id);
       if (bebas >= 0) return setError(`Baris ${items.indexOf(filled[bebas]) + 1}: pilih barang dari master, atau buat lewat tombol Barang baru.`);
     } else {
@@ -287,7 +297,8 @@ function CreatePRModal({ onClose, onCreated, token, asal = '' }) {
         ...(asal ? { asal } : {}),
         items: filled.map((it) => ({
           ...(jenisAset ? { item_type: 'asset', asset_category: it.asset_category } : {}),
-          material_id: jenisAset ? undefined : (it.material_id || undefined),
+          ...(jenisJasa ? { item_type: 'service', akun_biaya: it.akun_biaya || '' } : {}),
+          material_id: (jenisAset || jenisJasa) ? undefined : (it.material_id || undefined),
           name: it.name,
           specification: it.specification,
           qty: Number(it.qty) || 0,
@@ -360,7 +371,15 @@ function CreatePRModal({ onClose, onCreated, token, asal = '' }) {
           return (
             <div key={i} className="space-y-2 rounded-lg border border-[var(--glass-border)] p-3">
               <div className="flex gap-2">
-                {jenisAset ? (
+                {jenisJasa ? (
+                  <div className="min-w-0 flex-1 sm:max-w-sm">
+                    <SmartNativeSelect value={it.akun_biaya} onChange={(e) => setItem(i, 'akun_biaya', e.target.value)}
+                      aria-label="Akun biaya jasa" data-testid={`pr-item-akun-biaya-${i}`}>
+                      <option value="">Akun biaya (kosong = beban umum)</option>
+                      {akunBiaya.map((a) => <option key={a.code} value={a.code}>{a.code} · {a.name}</option>)}
+                    </SmartNativeSelect>
+                  </div>
+                ) : jenisAset ? (
                   <div className="min-w-0 flex-1 sm:max-w-sm">
                     {/* 13 Des 2026 (Fase 2b): aset/inventaris — tercatat di Manajemen Aset saat diterima */}
                     <SmartNativeSelect value={it.asset_category} onChange={(e) => setItem(i, 'asset_category', e.target.value)}

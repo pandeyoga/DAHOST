@@ -1541,10 +1541,15 @@ async def _cancel_ap_from_gr(db, inv: dict, user: dict) -> dict:
     iid, old_status = inv["id"], inv.get("status")
     if old_status == "cancelled":
         raise HTTPException(400, f"Faktur {inv.get('invoice_number')} sudah dibatalkan.")
+    # 13 Des 2026 (Fase 4): klaim juga memastikan belum ada bayar / nota debit (sama dengan tagihan manual) —
+    # pembayaran yang masuk di sela pemeriksaan & klaim tidak boleh ikut "terbatalkan".
     claim = await db.rahaza_ap_invoices.update_one(
-        {"id": iid, "status": old_status}, {"$set": {"status": "cancelled", "updated_at": _now()}})
+        {"id": iid, "status": old_status, "paid_amount": {"$not": {"$gt": 0.009}},
+         "debit_note_amount": {"$not": {"$gt": 0.009}}},
+        {"$set": {"status": "cancelled", "updated_at": _now()}})
     if not claim.matched_count:
-        raise HTTPException(409, f"Faktur {inv.get('invoice_number')} sedang diubah pengguna lain. Muat ulang.")
+        raise HTTPException(409, f"Faktur {inv.get('invoice_number')} sedang diubah pengguna lain atau sudah ada "
+                                 "pembayaran / nota debit. Muat ulang.")
     try:
         posting_result = await void_ap_invoice_posting(db, iid, user, reason="AP cancelled")
     except Exception as e:  # noqa: BLE001
@@ -1555,8 +1560,18 @@ async def _cancel_ap_from_gr(db, inv: dict, user: dict) -> dict:
                                                {"$set": {"status": old_status, "updated_at": _now()}})
         raise HTTPException(400, f"Faktur {inv.get('invoice_number')} tidak bisa dibatalkan: jurnalnya tidak bisa "
                                  f"dibalik ({posting_result.get('error')}). Buka periodenya dulu lalu ulangi.")
+    await db.rahaza_ap_invoices.update_one({"id": iid}, {"$set": dict(GL_CLEAR)})
     from routes.rahaza_ap_from_gr import release_gr_for_cancelled_invoice
     released = await release_gr_for_cancelled_invoice(db, inv)
+    # tagihan otomatis dibatalkan → penerimaannya tampil lagi di "Belum difakturkan" untuk ditagih sesuai nota
+    await db.warehouse_receiving.update_many(
+        {"ap_auto_invoice_id": iid},
+        {"$set": {"ap_auto_invoice_id": None, "ap_auto_invoice_number": None, "ap_auto_dibatalkan": iid}})
+    try:
+        from core import pengadaan_alur as alur
+        await alur.sinkron_pr_dari_po(db, list(inv.get("po_ids") or []))
+    except Exception as e:  # noqa: BLE001 — status PR menyusul, pembatalan sudah sah
+        log.warning(f"sinkron PR setelah batal tagihan {inv.get('invoice_number')} gagal: {e}")
     out = await db.rahaza_ap_invoices.find_one({"id": iid}, {"_id": 0})
     out["_posting_result"] = posting_result
     out["_released_grs"] = released
@@ -1606,6 +1621,47 @@ async def retry_post_ap(iid: str, request: Request):
     out = await db.rahaza_ap_invoices.find_one({"id": iid}, {"_id": 0})
     out["_posting_result"] = result
     return serialize_doc(out)
+
+
+@router.get("/ap-aging/tindak-lanjut")
+async def tindak_lanjut_pembelian(request: Request):
+    """13 Des 2026 (Fase 4): daftar kerja Keuangan setelah barang diterima — cocokkan nota pemasok, potongan harga
+    menunggu Nota Debit, retur belum selesai, koreksi tagihan, uang muka belum terpakai, lewat jatuh tempo."""
+    await require_auth(request)
+    from core.tindak_lanjut_beli import daftar_tindak_lanjut
+    return serialize_doc(await daftar_tindak_lanjut(get_db(), today_wib().isoformat()))
+
+
+@router.post("/ap-invoices/{iid}/nota-pemasok")
+async def cocokkan_nota_pemasok(iid: str, request: Request):
+    """13 Des 2026 (Fase 4): Keuangan mencocokkan tagihan dengan nota pemasok — nomor nota, nomor & tanggal faktur
+    pajak. Hanya data dokumen (tanpa jurnal); nilai yang berbeda dikoreksi lewat Persetujuan Perubahan Faktur."""
+    user = await _require_fin(request)
+    db = get_db()
+    body = await request.json()
+    inv = await db.rahaza_ap_invoices.find_one({"id": iid}, {"_id": 0, "id": 1, "status": 1, "invoice_number": 1})
+    if not inv:
+        raise HTTPException(404, "Tagihan tidak ditemukan.")
+    if inv.get("status") == "cancelled":
+        raise HTTPException(400, "Tagihan sudah dibatalkan.")
+    nota = str(body.get("supplier_invoice_no") or "").strip()[:60]
+    faktur = str(body.get("supplier_faktur_number") or "").strip()[:40]
+    tgl = str(body.get("supplier_faktur_date") or "").strip()[:10]
+    if not nota:
+        raise HTTPException(400, "Nomor nota pemasok wajib diisi.")
+    if tgl:
+        try:
+            date.fromisoformat(tgl)
+        except ValueError:
+            raise HTTPException(400, "Tanggal faktur pajak tidak valid.")
+    if faktur and not tgl:
+        raise HTTPException(400, "Isi tanggal faktur pajak bersama nomornya.")
+    await db.rahaza_ap_invoices.update_one({"id": iid}, {"$set": {
+        "supplier_invoice_no": nota, "supplier_faktur_number": faktur, "supplier_faktur_date": tgl or None,
+        "nota_dicocokkan": True, "nota_dicocokkan_at": _now(), "nota_dicocokkan_by": user.get("id"),
+        "nota_dicocokkan_by_name": user.get("name", ""), "updated_at": _now()}})
+    await log_activity(user["id"], user.get("name", ""), "cocokkan_nota", "rahaza.ap", f"{inv.get('invoice_number')} · {nota}")
+    return serialize_doc(await db.rahaza_ap_invoices.find_one({"id": iid}, {"_id": 0}))
 
 
 @router.get("/ap-aging")

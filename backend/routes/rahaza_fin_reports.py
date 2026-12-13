@@ -655,6 +655,22 @@ async def _cash_flow_data(db, from_date: str, to_date: str, entity: Optional[str
 FG_INVENTORY_ACCOUNT = "1-1404"
 
 
+@router.get("/ppn-masukan")
+async def ppn_masukan(request: Request, bulan: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}$")):
+    """13 Des 2026 (Fase 4): PPN dari tagihan pemasok satu bulan — nomor faktur pajak, DPP, PPN, perlakuan."""
+    await require_auth(request)
+    from core.tindak_lanjut_beli import laporan_ppn_masukan
+    return serialize_doc(await laporan_ppn_masukan(get_db(), bulan or today_wib().isoformat()[:7]))
+
+
+@router.get("/rekonsiliasi-grni")
+async def rekonsiliasi_grni(request: Request, per: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    """13 Des 2026 (Fase 4): saldo Hutang belum ditagih (buku besar) vs penerimaan yang belum ditagih."""
+    await require_auth(request)
+    from core.tindak_lanjut_beli import rekonsiliasi_grni as hitung
+    return serialize_doc(await hitung(get_db(), per or today_wib().isoformat()))
+
+
 @router.get("/fg-inventory-valuation")
 async def fg_inventory_valuation(request: Request, as_of: Optional[str] = Query(None)):
     """Nilai persediaan FG per SKU = stok FG milik DA yang bernilai × WAC (core/fg_cost_layers),

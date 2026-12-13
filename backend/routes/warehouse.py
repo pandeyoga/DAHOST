@@ -234,8 +234,8 @@ async def menunggu_barang(request: Request):
         for it in p.get("items") or []:
             f = float(it.get("uom_factor") or 1) or 1.0
             sisa = max(0.0, float(it.get("qty_ordered") or 0) - float(it.get("qty_received") or 0))
-            if sisa <= 1e-9:
-                continue
+            if sisa <= 1e-9 or it.get("item_type") == "service":
+                continue   # 13 Des 2026 (Fase 4): jasa tidak diterima Gudang — dicatat selesai di detail PO
             m = mats.get(it.get("material_id")) or {}
             baris.append({
                 "po_item_id": it.get("id"), "material_id": it.get("material_id"),

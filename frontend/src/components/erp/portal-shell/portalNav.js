@@ -513,6 +513,8 @@ export const PORTAL_NAV = {
             label: 'Pembelian & Hutang',
             items: [
               { id: 'fin-ap-hub',      label: 'Hutang',               icon: ReceiptText },  // 11 Nov 2026 (owner): pemasok + CMT satu daftar
+              // 13 Des 2026 (Pengadaan Fase 4): pekerjaan Keuangan setelah barang/jasa PO diterima
+              { id: 'fin-tindak-lanjut-beli', label: 'Tindak lanjut pembelian', icon: ClipboardCheck },
               { id: 'fin-debit-notes', label: 'Nota Debit (Retur)',   icon: RotateCcw },
             ],
           },
@@ -551,6 +553,8 @@ export const PORTAL_NAV = {
               { id: 'fin-cashflow',     label: 'Arus Kas',         icon: TrendingUp },
               { id: 'fin-gl',           label: 'Buku Besar',       icon: BookOpen },
               { id: 'fin-fg-valuation', label: 'Nilai Persediaan', icon: Package },
+              { id: 'fin-hutang-belum-ditagih', label: 'Hutang belum ditagih', icon: Scale },   // 13 Des 2026 (Fase 4)
+              { id: 'fin-ppn-masukan',  label: 'PPN masukan',      icon: Receipt },             // 13 Des 2026 (Fase 4)
             ],
           },
           {

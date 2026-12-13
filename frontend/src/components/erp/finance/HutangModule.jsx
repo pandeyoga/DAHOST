@@ -344,7 +344,7 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
     rincian.src === 'ap' ? (
       <InvoiceDetail inv={rincian.raw} token={token} onClose={() => setRincian(null)} onSend={setujui} sending={menyetujui}
         onPay={bolehBayar ? (inv) => { setRincian(null); setBayar(inv); } : null}
-        onBatal={() => { setRincian(null); load(); }} />
+        onBatal={() => { setRincian(null); load(); }} onUbah={() => { setRincian(null); load(); }} />
     ) : rincian.src === 'cmt' ? (
       <RincianTagihanCmt row={rincian} bolehBayar={bolehBayar} bolehJurnal={bolehJurnal} onClose={() => setRincian(null)} onPost={jurnalCmt}
         onPay={(r) => { setRincian(null); setBayar(r.raw); }}

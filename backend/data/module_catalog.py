@@ -288,7 +288,7 @@ MODULES: list[dict] = [
     # 2026-11-04: Beranda (menggantikan Dashboard + Rekap) dan 5 menu laporan (dulu 1 hub 10 tab)
     _m("finance", "fin_dashboard", "Beranda & Laporan Keuangan",
        ["finance-dashboard", "fin-recap", "fin-reports-hub", "fin-pnl", "fin-bs", "fin-cashflow", "fin-gl",
-        "fin-fg-valuation"],
+        "fin-fg-valuation", "fin-hutang-belum-ditagih", "fin-ppn-masukan"],   # 13 Des 2026 (Fase 4): + 2 laporan
        ["/api/rahaza/finance-summary", "/api/financial-recap", "/api/rahaza/finance/reports", "/api/finance/home"], _VE,
        {"view": ["finance.view", "fin.recap.view"], "export": ["report.export"]}),
     # 2026-11-02 (K33): Laporan Eksekutif (memuat total gaji) DIPISAH dari fin_dashboard supaya owner
@@ -306,7 +306,9 @@ MODULES: list[dict] = [
               "approve": ["finance.approve"]}),
     _m("finance", "fin_channel_gl", "Peta Akun Channel", ["fin-channel-gl"], ["/api/rahaza/channel-gl-mapping"], _CRUD,
        {"view": ["finance.view"], "manage": ["finance.manage"]}),
-    _m("finance", "fin_ap", "Hutang (pemasok & CMT, terjadwal, umur hutang)", ["fin-ap-hub", "fin-ap-aging"],
+    # 13 Des 2026 (Pengadaan Fase 4): Tindak lanjut pembelian = bagian pekerjaan Hutang (pemegang centang yang sama).
+    _m("finance", "fin_ap", "Hutang (pemasok & CMT, terjadwal, umur hutang)",
+       ["fin-ap-hub", "fin-ap-aging", "fin-tindak-lanjut-beli"],
        ["/api/rahaza/ap-aging"], _VE,
        {"view": ["fin.ap.view"]}),
     # 2026-11-02 (K11): Nota Debit pemasok (atas Retur Pembelian) diterbitkan Keuangan.
