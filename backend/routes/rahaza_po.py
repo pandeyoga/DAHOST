@@ -1002,6 +1002,7 @@ async def approve_po(po_id: str, request: Request):
             kind_label="Purchase Order", roles_map=PO_STAGE_ROLES,
             labels=PO_STAGE_LABELS, value_field="total_value")
     else:
+        await pastikan_nomor_penerimaan(db, po_id)   # 13 Des 2026 (Fase 3a): PO disetujui → nomor penerimaannya lahir
         await notify_requester(
             db, after, severity="success", module_id="proc-purchase-orders",
             number=po.get("po_number", ""),
@@ -1173,6 +1174,20 @@ async def close_po(po_id: str, request: Request):
     await _enrich_po(db, out)
     out["penerimaan_draf_dihapus"] = hapus.deleted_count
     return serialize_doc(out)
+
+
+async def pastikan_nomor_penerimaan(db, po_id: str) -> str:
+    """13 Des 2026 (Fase 3a, owner: "ketika PO sudah konfirm langsung buat 1 GR"): SATU nomor penerimaan per PO,
+    lahir saat PO disetujui (atau saat kedatangan pertama untuk PO lama). Kedatangan = <nomor>-1, -2, …"""
+    po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0, "nomor_penerimaan": 1})
+    if po and po.get("nomor_penerimaan"):
+        return po["nomor_penerimaan"]
+    from utils.counters import gen_prefixed_number
+    nomor = await gen_prefixed_number(db, "warehouse_receiving", "receipt_number", "GR-", 5)
+    await db.rahaza_purchase_orders.update_one(
+        {"id": po_id, "nomor_penerimaan": {"$in": [None, ""]}}, {"$set": {"nomor_penerimaan": nomor}})
+    po = await db.rahaza_purchase_orders.find_one({"id": po_id}, {"_id": 0, "nomor_penerimaan": 1}) or {}
+    return po.get("nomor_penerimaan") or nomor
 
 
 # ── Update PO received qty (called from warehouse GR) ────────────────────────
@@ -1507,6 +1522,7 @@ async def list_grs_for_po(po_id: str, request: Request):
         {"po_id": po_id},
         {"_id": 0},
     ).sort("created_at", -1).to_list(500)
+    from core.kedatangan import ringkas_baris_penerimaan
 
     # Compute summary per GR
     summary = []
@@ -1528,6 +1544,13 @@ async def list_grs_for_po(po_id: str, request: Request):
             "total_rejected": round(total_rejected, 4),
             "total_net": round(total_received - total_rejected, 4),
             "enforce_po_qty": gr.get("enforce_po_qty", False),
+            # 13 Des 2026 (Fase 3a): panel Penerimaan di PO — Pengadaan melihat tiap kedatangan tanpa akses Gudang
+            "kedatangan_ke": gr.get("kedatangan_ke"),
+            "nomor_penerimaan": gr.get("nomor_penerimaan"),
+            "received_at": gr.get("received_at"),
+            "tanggal_transaksi": gr.get("tanggal_transaksi"),
+            "surat_jalan_no": gr.get("surat_jalan_no") or "",
+            "baris": ringkas_baris_penerimaan(gr),
         })
     return serialize_doc(summary)
 

@@ -210,6 +210,55 @@ async def get_receiving(request: Request):
     return serialize_doc(receipts)
 
 
+@router.get("/receiving/menunggu-barang")
+async def menunggu_barang(request: Request):
+    """Daftar Gudang › Penerimaan › Menunggu barang: PO yang sudah disetujui dan masih punya sisa, satu baris per PO
+    (nomor penerimaan, pemasok, lokasi kirim, sisa per barang, jumlah kedatangan). Gudang tidak membuat GR sendiri."""
+    await require_auth(request)
+    db = get_db()
+    pos = await db.rahaza_purchase_orders.find(
+        {"status": {"$in": ["approved", "partially_received"]}}, {"_id": 0}).sort("po_date", 1).to_list(500)
+    mids = list({it.get("material_id") for p in pos for it in (p.get("items") or []) if it.get("material_id")})
+    mats = {m["id"]: m for m in await db.rahaza_materials.find(
+        {"id": {"$in": mids}}, {"_id": 0}).to_list(len(mids) + 5)} if mids else {}
+    jumlah = {}
+    async for g in db.warehouse_receiving.find(
+            {"po_id": {"$in": [p["id"] for p in pos]}, "status": "received"}, {"_id": 0, "po_id": 1, "received_at": 1}):
+        j = jumlah.setdefault(g["po_id"], {"n": 0, "terakhir": None})
+        j["n"] += 1
+        if g.get("received_at") and (not j["terakhir"] or g["received_at"] > j["terakhir"]):
+            j["terakhir"] = g["received_at"]
+    out = []
+    for p in pos:
+        baris = []
+        for it in p.get("items") or []:
+            f = float(it.get("uom_factor") or 1) or 1.0
+            sisa = max(0.0, float(it.get("qty_ordered") or 0) - float(it.get("qty_received") or 0))
+            if sisa <= 1e-9:
+                continue
+            m = mats.get(it.get("material_id")) or {}
+            baris.append({
+                "po_item_id": it.get("id"), "material_id": it.get("material_id"),
+                "material_code": m.get("code") or it.get("material_code") or "",
+                "nama": m.get("name") or it.get("description") or "",
+                "item_type": it.get("item_type") or "material",
+                "satuan": it.get("uom") or it.get("base_uom") or "", "satuan_stok": it.get("base_uom") or m.get("unit") or "",
+                "faktor": f, "dipesan": round(float(it.get("qty_ordered") or 0) / f, 4),
+                "sisa": round(sisa / f, 4), "pakai_roll": bool(m) and fabric_roll_engine.is_roll_material(m),
+            })
+        if not baris:
+            continue
+        j = jumlah.get(p["id"], {})
+        out.append({
+            "po_id": p["id"], "po_number": p.get("po_number"), "nomor_penerimaan": p.get("nomor_penerimaan") or "",
+            "pemasok": p.get("vendor_name") or "", "status": p.get("status"),
+            "lokasi_kirim_id": p.get("lokasi_kirim_id") or "", "lokasi_kirim_name": p.get("lokasi_kirim_name") or "",
+            "tanggal_po": p.get("po_date"), "perkiraan_datang": p.get("expected_delivery_date"),
+            "kedatangan": j.get("n", 0), "kedatangan_terakhir": j.get("terakhir"), "baris": baris,
+        })
+    return serialize_doc({"items": out, "total": len(out)})
+
+
 @router.get("/receiving/{receipt_id}")
 async def get_receipt(receipt_id: str, request: Request):
     await require_auth(request)
@@ -349,16 +398,93 @@ async def create_receiving(request: Request):
     return serialize_doc(receipt)
 
 
+# ── 13 Des 2026 (Fase 3a): penerimaan PO = SATU nomor per PO, kiriman dicatat sebagai KEDATANGAN ──────────
+@router.post("/receiving/po/{po_id}/kedatangan")
+async def catat_kedatangan(po_id: str, request: Request):
+    """Catat SATU kiriman pemasok untuk PO ini lalu langsung dikonfirmasi (stok, karantina, HPP, roll, jurnal, qty PO,
+    tagihan otomatis) lewat `proses_penerimaan` — logika yang sama dengan konfirmasi penerimaan biasa.
+    Body: {location_id?, location_name?, tanggal_transaksi?, surat_jalan_no?, notes?,
+           lines: [{po_item_id, qty_sj, qty_datang, qty_bermasalah, jenis_masalah, catatan, rolls}]} (satuan beli PO)."""
+    from core import kedatangan as kd
+    from routes.rahaza_po import compute_po_remaining, pastikan_nomor_penerimaan
+    user = await require_auth(request)
+    db = get_db()
+    body = await request.json()
+    res = await compute_po_remaining(db, po_id)
+    po = res["po"]
+    if not po:
+        raise HTTPException(404, "PO tidak ditemukan.")
+    if po.get("status") not in ("approved", "partially_received"):
+        raise HTTPException(400, f"PO {po.get('po_number')} tidak sedang menunggu barang (status {po.get('status')}).")
+    items, galat = kd.baris_kedatangan(res["items_remaining"], body.get("lines") or [])
+    if galat:
+        raise HTTPException(400, "Kedatangan belum bisa dicatat: " + " ".join(galat[:6]))
+    if not items:
+        raise HTTPException(400, "Isi qty yang datang minimal untuk satu barang.")
+    loc_id = body.get("location_id") or po.get("lokasi_kirim_id") or ""
+    loc_name = body.get("location_name") or (po.get("lokasi_kirim_name") if loc_id == po.get("lokasi_kirim_id") else "") or ""
+    if not loc_id:
+        raise HTTPException(400, "Pilih lokasi simpan barang yang datang.")
+    # satu kedatangan per PO pada satu waktu (klik ganda / dua staf)
+    kunci = await db.rahaza_purchase_orders.update_one(
+        {"id": po_id, "kedatangan_lock": {"$in": [None, ""]}},
+        {"$set": {"kedatangan_lock": user.get("id") or "x", "kedatangan_lock_at": now()}})
+    if not kunci.matched_count:
+        raise HTTPException(409, "Kedatangan untuk PO ini sedang dicatat pengguna lain. Tunggu sebentar lalu muat ulang.")
+    try:
+        induk = await pastikan_nomor_penerimaan(db, po_id)
+        ke = await db.warehouse_receiving.count_documents({"po_id": po_id, "kedatangan_ke": {"$gte": 1}}) + 1
+        for it in items:
+            it["id"] = new_id()
+        gr = {
+            "id": new_id(), "receipt_number": f"{induk}-{ke}", "nomor_penerimaan": induk, "kedatangan_ke": ke,
+            "source_type": "supplier", "source_ref": po.get("po_number", ""),
+            "supplier_name": po.get("vendor_name", ""), "supplier_id": po.get("supplier_id"),
+            "supplier_code": po.get("supplier_code"), "location_id": loc_id, "location_name": loc_name,
+            "status": "draft", "items": items, "po_id": po_id, "po_number": po.get("po_number", ""),
+            "enforce_po_qty": True, "created_from": "kedatangan",
+            "surat_jalan_no": str(body.get("surat_jalan_no") or "").strip()[:60],
+            "notes": str(body.get("notes") or "").strip(),
+            "received_by": user.get("name", ""), "received_by_id": user.get("id"),
+            "created_at": now(), "updated_at": now(),
+        }
+        await db.warehouse_receiving.insert_one(gr)
+        try:
+            out = await proses_penerimaan(gr["id"], {
+                "status": "received", "items": items, "location_id": loc_id, "location_name": loc_name,
+                **({"tanggal_transaksi": body["tanggal_transaksi"]} if body.get("tanggal_transaksi") else {}),
+            }, user)
+        except BaseException:
+            # konfirmasi ditolak sebelum ada efek (validasi) → draf tidak boleh menggantung
+            cur = await db.warehouse_receiving.find_one({"id": gr["id"]}, {"_id": 0, "status": 1})
+            if cur and cur.get("status") == "draft":
+                await db.warehouse_receiving.delete_one({"id": gr["id"], "status": "draft"})
+            raise
+    finally:
+        await db.rahaza_purchase_orders.update_one(
+            {"id": po_id}, {"$set": {"kedatangan_lock": None, "kedatangan_lock_at": None}})
+    await log_activity(user["id"], user.get("name", ""), "kedatangan", "warehouse_receiving",
+                       f"{induk}-{ke} PO {po.get('po_number', '')}")
+    return out
+
+
 @router.put("/receiving/{receipt_id}")
 async def update_receiving(receipt_id: str, request: Request):
     user = await require_auth(request)
+    return await proses_penerimaan(receipt_id, await request.json(), user)
+
+
+async def proses_penerimaan(receipt_id: str, body: dict, user: dict):
+    """Ubah / KONFIRMASI satu dokumen penerimaan (status 'received' = stok, jurnal, HPP, roll, karantina,
+    qty PO, aset, tagihan otomatis). 13 Des 2026 (Fase 3a): dipisah dari handler HTTP supaya "Catat kedatangan"
+    PO memakai logika konfirmasi yang SAMA persis (tidak ada jalur kedua)."""
     db = get_db()
-    
+
     existing = await db.warehouse_receiving.find_one({"id": receipt_id})
     if not existing:
         raise HTTPException(404, "Receipt not found")
-    
-    body = await request.json()
+
+    body = dict(body or {})
     updates = {}
 
     # 2026-11-06 (Tahap 1): GR yang sedang dikonfirmasi tidak boleh diubah, dan konfirmasi kedua

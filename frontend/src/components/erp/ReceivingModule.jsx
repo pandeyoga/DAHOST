@@ -33,6 +33,8 @@ import { sameScanCode, scanFeedback } from './scanner/scanCode';
 import PaginationLite, { useClientPagination } from '@/components/ui/pagination-lite';
 // FASE H-5 — rincian gulungan kain diisi DI SINI (pintu masuk kain), nomor roll otomatis.
 import RollLinesEditor from './warehouse/RollLinesEditor';
+import CatatKedatanganPopup from './warehouse/CatatKedatanganPopup';
+import FilterChips from '@/components/ui/filter-chips';
 import { isRollUnit, acceptedOf, rollLinesState, fmtQty } from './warehouse/rollLines';
 import { toast } from 'sonner';
 // 2026-11-06 (Tahap 2): harga GR tanpa PO hanya diisi Keuangan (cermin core/roles.FINANCE_ROLES)
@@ -95,6 +97,10 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
   const [suppliers, setSuppliers] = useState([]);
   const [loading, setLoading]     = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+  // 13 Des 2026 (Fase 3a, owner): satu PO = satu nomor penerimaan; kiriman dicatat sebagai kedatangan
+  const [tampilan, setTampilan] = useState('menunggu');      // 'menunggu' (PO menunggu barang) | 'riwayat'
+  const [menunggu, setMenunggu] = useState([]);
+  const [kedatanganPO, setKedatanganPO] = useState(null);
   const [showDetail, setShowDetail] = useState(null);
   const [search, setSearch] = useState('');
   // FASE 6: kategori alasan reject (dipakai saat qty rejected > 0 → masuk Karantina QC)
@@ -172,6 +178,10 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
 
   const fetchData = useCallback(async () => {
     try {
+      fetch('/api/warehouse/receiving/menunggu-barang', { headers: { Authorization: `Bearer ${token}` } })
+        .then((r) => (r.ok ? r.json() : { items: [] }))
+        .then((d) => setMenunggu(d?.items || []))
+        .catch(() => setMenunggu([]));
       const [rRes, lRes, mRes, poRes, poPartRes, supRes] = await Promise.all([
         fetch('/api/wms/legacy/receiving',    { headers: { Authorization: `Bearer ${token}` } }),
         // FASE F+ (2026-07-25): dropdown lokasi tujuan pakai SSOT storage-locations
@@ -288,6 +298,13 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
 
   // Sprint 2.1: When user picks a PO, auto-fill vendor and items
   const handlePOPick = (poId) => {
+    // 13 Des 2026 (Fase 3a): barang PO dicatat sebagai KEDATANGAN di nomor penerimaan PO itu — bukan GR baru
+    const tunggu = poId ? menunggu.find((m) => m.po_id === poId) : null;
+    if (tunggu) {
+      setShowCreate(false);
+      setKedatanganPO(tunggu);
+      return;
+    }
     const po = purchaseOrders.find(p => p.id === poId);
     if (!po) {
       setForm(f => ({ ...f, po_id: '', po_number: '' }));
@@ -620,6 +637,27 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
   const detailList = showDetail ? (detailItems.length ? detailItems : (showDetail.items || [])) : [];
   const isDraft = showDetail?.status === 'draft';
 
+  // 13 Des 2026 (Fase 3a): PO yang menunggu barang — satu baris per PO, satu tombol "Catat kedatangan"
+  const qMenunggu = search.trim().toLowerCase();
+  const barisMenunggu = menunggu.filter((m) => !qMenunggu
+    || [m.nomor_penerimaan, m.po_number, m.pemasok].some((x) => String(x || '').toLowerCase().includes(qMenunggu)));
+  const kolomMenunggu = [
+    { kunci: 'no', label: 'No. penerimaan', hp: 'judul', isi: (m) => (
+      <span className="font-medium tabular-nums" data-testid={`menunggu-row-${m.po_number}`}>{m.nomor_penerimaan || '—'}</span>) },
+    { kunci: 'po', label: 'PO · pemasok', hp: 'keterangan', isi: (m) => (
+      <span><span className="tabular-nums">{m.po_number}</span> · {m.pemasok}</span>) },
+    { kunci: 'kirim', label: 'Dikirim ke', hp: false, isi: (m) => m.lokasi_kirim_name || '—' },
+    { kunci: 'sisa', label: 'Sisa barang', isi: (m) => (
+      <span className="text-sm">{m.baris.slice(0, 2).map((b) => `${b.nama} ${fmtQty(b.sisa)} ${b.satuan}`).join(' · ')}
+        {m.baris.length > 2 ? ` · +${m.baris.length - 2} barang` : ''}</span>) },
+    { kunci: 'datang', label: 'Kedatangan', rata: 'kanan', isi: (m) => (
+      <span className="tabular-nums">{m.kedatangan ? `${m.kedatangan}×` : 'Belum'}</span>) },
+    { kunci: 'aksi', label: 'Aksi', isi: (m) => (
+      <Button size="sm" onClick={(e) => { e.stopPropagation(); setKedatanganPO(m); }} data-testid={`catat-kedatangan-${m.po_number}`}>
+        <ArrowDownToLine />Catat kedatangan
+      </Button>) },
+  ];
+
   const kolom = [
     { kunci: 'no', label: 'No. penerimaan', hp: 'judul', isi: (r) => (
       <span className="font-medium tabular-nums" data-testid={`receipt-row-${r.receipt_number}`}>{r.receipt_number}</span>) },
@@ -663,13 +701,16 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
     <PageLayout
       testId="wh-receiving-module"
       title="Penerimaan Barang"
-      subtitle="Terima barang dari pemasok, dengan atau tanpa PO. Stok bertambah saat penerimaan dikonfirmasi."
+      subtitle="Barang PO yang sudah disetujui menunggu di sini — catat setiap kiriman sebagai kedatangan. Stok bertambah dan tagihan pemasok terbit saat kedatangan disimpan."
       actions={(
-        <Button onClick={() => setShowCreate(true)} data-testid="create-receipt-btn">
-          <Plus />Penerimaan baru
+        <Button variant="outline" onClick={() => setShowCreate(true)} data-testid="create-receipt-btn">
+          <Plus />Penerimaan tanpa PO
         </Button>
       )}
       filters={<>
+        <FilterChips testId="receiving-tampilan" hideWhenEmpty={false} value={tampilan} onChange={setTampilan}
+          options={[{ key: 'menunggu', label: 'Menunggu barang', count: menunggu.length },
+            { key: 'riwayat', label: 'Riwayat penerimaan', count: rows.length }]} />
         {(
         <>
           <div className="relative w-full sm:w-64">
@@ -727,7 +768,7 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
       ) : null}
       footer={(
         <>
-          {total > 0 && (
+          {tampilan === 'riwayat' && total > 0 && (
             <PaginationLite page={page} totalPages={totalPages} total={total} pageSize={pageSize} onPageChange={setPage} />
           )}
           {/* RC-FLOW-UX Alur 1/2 — GRN → Put-Away → Stok (dulu di atas daftar, mendorong tabel ke bawah) */}
@@ -744,19 +785,29 @@ export default function ReceivingModule({ token, deepLinkParams, onNavigate }) {
         </>
       )}
     >
-      <TabelData kolom={kolom} baris={paged} onKlikBaris={openDetail} testId="receiving-table"
-        kosong={<EmptyState icon={ArrowDownToLine}
-          title={search ? 'Tidak ada penerimaan yang cocok' : 'Belum ada penerimaan barang'}
-          description={search ? 'Ubah kata pencarian.' : 'Penerimaan dari PO muncul di sini; penerimaan tanpa PO dibuat dengan tombol "Penerimaan baru".'}
-          action={!search && <Button onClick={() => setShowCreate(true)}><Plus />Penerimaan baru</Button>} />} />
+      {tampilan === 'menunggu' ? (
+        <TabelData kolom={kolomMenunggu} baris={barisMenunggu} onKlikBaris={(m) => setKedatanganPO(m)} testId="menunggu-table"
+          kosong={<EmptyState icon={ArrowDownToLine}
+            title={search ? 'Tidak ada PO yang cocok' : 'Tidak ada barang yang sedang ditunggu'}
+            description={search ? 'Ubah kata pencarian.' : 'PO yang sudah disetujui dan belum diterima penuh muncul di sini.'} />} />
+      ) : (
+        <TabelData kolom={kolom} baris={paged} onKlikBaris={openDetail} testId="receiving-table"
+          kosong={<EmptyState icon={ArrowDownToLine}
+            title={search ? 'Tidak ada penerimaan yang cocok' : 'Belum ada penerimaan barang'}
+            description={search ? 'Ubah kata pencarian.' : 'Setiap kedatangan PO dan penerimaan tanpa PO tercatat di sini.'} />} />
+      )}
+      {kedatanganPO && (
+        <CatatKedatanganPopup token={token} po={kedatanganPO} onClose={() => setKedatanganPO(null)}
+          onSaved={() => { setKedatanganPO(null); fetchData(); }} />
+      )}
 
       {/* ── Form penerimaan baru (popup panjang) ───────────────────────────────── */}
       <FormPopup open={showCreate} onClose={() => setShowCreate(false)} ukuran="panjang" testId="gr-create-form"
         judul="Penerimaan barang baru"
         keterangan="Setiap baris wajib tertaut ke master item — stok tercatat saat penerimaan dikonfirmasi. Harga mengikuti PO; penerimaan tanpa PO diberi harga oleh Keuangan."
         onSimpan={() => runOnce(handleCreate)} menyimpan={posting} labelSimpan="Simpan penerimaan">
-        <Isian label="Tautkan ke purchase order (opsional)"
-          petunjuk={form.po_number ? `Barang diisi otomatis dari sisa PO ${form.po_number}.` : 'Pilih PO agar barang, qty sisa, dan harga terisi otomatis.'}>
+        <Isian label="Barang dari purchase order?"
+          petunjuk="Memilih PO membuka form Catat kedatangan untuk PO itu. Form ini untuk barang tanpa PO.">
           <Combobox
             value={form.po_id}
             onChange={(v) => handlePOPick(v)}

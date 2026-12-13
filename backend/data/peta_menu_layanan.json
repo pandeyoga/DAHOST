@@ -8187,10 +8187,6 @@
    "/api/rahaza/purchase-orders/x/close"
   ],
   [
-   "POST",
-   "/api/rahaza/purchase-orders/x/create-gr"
-  ],
-  [
    "GET",
    "/api/rahaza/purchase-orders/x/grs"
   ],
@@ -10671,6 +10667,14 @@
   [
    "GET",
    "/api/rahaza/storage-locations"
+  ],
+  [
+   "GET",
+   "/api/warehouse/receiving/menunggu-barang"
+  ],
+  [
+   "POST",
+   "/api/warehouse/receiving/po/x/kedatangan"
   ],
   [
    "GET",
