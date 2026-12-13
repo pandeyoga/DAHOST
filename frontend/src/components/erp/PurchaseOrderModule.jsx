@@ -585,32 +585,6 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
     }
   };
 
-  const createGRFromPO = async (po) => {
-    // P1.C: Call backend create-gr endpoint then navigate to receiving
-    try {
-      const r = await fetch(`/api/rahaza/purchase-orders/${po.id}/create-gr`, {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notes: `Auto-created from PO ${po.po_number}` }),
-      });
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({ detail: 'Gagal membuat penerimaan barang' }));
-        toast.error(err.detail || 'Gagal membuat penerimaan barang dari PO');
-        return;
-      }
-      const gr = await r.json();
-      toast.success(gr.existing
-        ? `PO ${po.po_number} sudah punya penerimaan ${gr.receipt_number} yang belum dikonfirmasi — dibuka.`
-        : `Penerimaan ${gr.receipt_number} dibuat dari PO ${po.po_number}. ${gr.items.length} item siap diterima.`);
-      // Navigate to ReceivingModule with the new GR id (let module handle the deep link)
-      onNavigate?.('wh-receiving', { receipt_id: gr.id, po_id: po.id, po_number: po.po_number });
-      fetchList();
-      setDetailModal(false);
-    } catch (e) {
-      toast.error('Gagal membuat penerimaan barang: ' + (e?.message || ''));
-    }
-  };
-
   const runBulkImport = async () => {
     setSaving(true);
     try {
@@ -647,7 +621,6 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
     const bisaAjukan = (po.status === 'draft' || po.status === 'rejected') && po.can_submit !== false;
     const bisaHapus = bisaAjukan && po.status === 'draft';
     const bisaPutus = po.status === 'pending_approval' && po.can_approve;
-    const bisaGR = po.status === 'approved' || po.status === 'partially_received';
     const bisaBatal = !['fully_received', 'cancelled', 'closed'].includes(po.status);
     return (
       <div className="flex items-center justify-end gap-1">
@@ -664,11 +637,7 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
             <CheckCircle2 />Setujui
           </Button>
         )}
-        {bisaGR && (
-          <Button size="sm" variant="outline" onClick={() => createGRFromPO(po)} data-testid={`po-create-gr-${po.id}`}>
-            <TruckIcon />Terima barang
-          </Button>
-        )}
+        {/* 13 Des 2026 (Fase 3a): barang PO diterima Gudang lewat Penerimaan › Menunggu barang (Catat kedatangan) */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button size="icon-sm" variant="ghost" title="Lainnya" aria-label="Aksi lainnya" data-testid={`po-more-${po.id}`}>
@@ -1078,9 +1047,9 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
               </Button>
             </>)}
             {(sp.status === 'approved' || sp.status === 'partially_received') && (
-              <Button size="sm" onClick={() => createGRFromPO(sp)} data-testid="po-detail-create-gr">
-                <TruckIcon />Buat penerimaan barang
-              </Button>
+              <span className="text-xs text-muted-foreground" data-testid="po-detail-menunggu">
+                Menunggu barang di Gudang{sp.nomor_penerimaan ? ` · ${sp.nomor_penerimaan}` : ''}
+              </span>
             )}
             {sp.status === 'approved' && (
               <TombolBatalSetuju jenis="pengadaan-po" id={sp.id} onSelesai={() => { fetchList(); openDetail(sp); }} />
@@ -1339,11 +1308,10 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>No. penerimaan</TableHead>
+                      <TableHead>Kedatangan</TableHead>
                       <TableHead>Tanggal</TableHead>
                       <TableHead>Penerima</TableHead>
-                      <TableHead className="text-right">Item</TableHead>
-                      <TableHead className="text-right">Net diterima</TableHead>
+                      <TableHead>Rincian barang</TableHead>
                       <TableHead>Status</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1352,11 +1320,30 @@ export default function PurchaseOrderModule({ token, onNavigate }) {
                       const g = GR_STATUS[gr.status] || { label: gr.status || '—', tone: 'warning' };
                       return (
                         <TableRow key={gr.id} data-testid={`po-gr-row-${gr.id}`}>
-                          <TableCell className="font-medium">{gr.receipt_number}</TableCell>
-                          <TableCell className="whitespace-nowrap">{gr.created_at ? formatDateTimeID(gr.created_at) : '-'}</TableCell>
+                          <TableCell className="font-medium">
+                            {gr.receipt_number}
+                            {gr.kedatangan_ke ? <span className="block text-xs text-muted-foreground">kedatangan ke-{gr.kedatangan_ke}</span> : null}
+                            {gr.surat_jalan_no ? <span className="block text-xs text-muted-foreground">SJ {gr.surat_jalan_no}</span> : null}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap">
+                            {gr.tanggal_transaksi ? formatDateID(gr.tanggal_transaksi)
+                              : (gr.received_at || gr.created_at) ? formatDateTimeID(gr.received_at || gr.created_at) : '-'}
+                          </TableCell>
                           <TableCell>{gr.received_by || '-'}</TableCell>
-                          <TableCell className="text-right tabular-nums">{gr.items_count}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtQty(gr.total_net)}</TableCell>
+                          {/* 13 Des 2026 (Fase 3a): Pengadaan melihat apa yang datang, diterima, dan bermasalah */}
+                          <TableCell className="min-w-[14rem] text-sm">
+                            {(gr.baris || []).length ? (gr.baris || []).map((b, bi) => (
+                              <p key={bi}>
+                                <span className="font-medium">{b.barang}</span>: diterima {fmtQty(b.diterima)} {b.satuan}
+                                {b.surat_jalan !== b.diterima && ` dari ${fmtQty(b.surat_jalan)} di surat jalan`}
+                                {b.bermasalah > 0 && (
+                                  <span className="block text-xs text-[hsl(var(--warning-text))]">
+                                    {(b.alasan || []).map((a) => `${fmtQty(a.qty)} ${b.satuan} ${a.catatan || a.kode}`).join('; ')}
+                                  </span>
+                                )}
+                              </p>
+                            )) : <span className="tabular-nums">{fmtQty(gr.total_net)} diterima</span>}
+                          </TableCell>
                           <TableCell><StatusBadge status={gr.status} label={g.label} tone={g.tone} /></TableCell>
                         </TableRow>
                       );

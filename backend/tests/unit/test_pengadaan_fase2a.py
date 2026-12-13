@@ -131,6 +131,10 @@ def _pr_env(monkeypatch, db):
     monkeypatch.setattr(rpo, "_lokasi_kirim", lok)
     monkeypatch.setattr(pa, "chain_config", cfg)
     monkeypatch.setattr(pa, "notify_stage_approvers", _nop)
+
+    async def nomor_gr(_db, po_id):
+        return "GR-UJI"
+    monkeypatch.setattr(rpo, "pastikan_nomor_penerimaan", nomor_gr)
     return dp
 
 

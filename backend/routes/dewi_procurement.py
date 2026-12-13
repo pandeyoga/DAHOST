@@ -1386,7 +1386,14 @@ async def _create_po_from_pr_locked(db, req_id: str, request: Request, user: dic
         {"id": req_id}, {"$set": {"items": items, "status": "in_procurement", "linked_po_id": po_doc["id"],
                                   "linked_po_number": po_number, "updated_at": _now()}})
     await alur.sinkron_pr(db, req_id)
-    if not kep["otomatis"]:
+    if kep["otomatis"]:
+        # 13 Des 2026 (Fase 3a): PO langsung disetujui → nomor penerimaannya lahir (muncul di Gudang › Menunggu barang)
+        from routes.rahaza_po import pastikan_nomor_penerimaan
+        try:
+            po_doc["nomor_penerimaan"] = await pastikan_nomor_penerimaan(db, po_doc["id"])
+        except Exception as e:  # noqa: BLE001 — dibuat saat kedatangan pertama bila penomoran gagal sekarang
+            logger.warning(f"nomor penerimaan PO {po_number} belum dibuat: {e}")
+    else:
         try:
             await notify_stage_approvers(
                 db, po_doc, kep["rantai"][0], kep["rantai"], module_id="proc-purchase-orders", number=po_number,
