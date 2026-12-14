@@ -155,6 +155,9 @@ export function barisPoCmt(r, v, jadwalPer = {}, hariIni = todayWIB()) {
     total: Math.max(Number(r.komitmen || 0), setorQc), dibayar, sisa: tertagih + masih, tertagih, terjadwalSisa: masih,
     boleh: Math.max(Number(r.boleh_dibayar || 0), 0), ditahan: Number(r.ditahan || 0), setorQc, pcsSetor, pcsDiPenjahit,
     komitmen: Number(r.komitmen || 0), pcsKomitmen: Number(r.qty_komitmen || 0), entity: r.entity,
+    // 14 Des 2026 (owner): komponen pengurang upah — potongan nota aksesoris & denda, nota yang menunggu dipotong
+    upahQc: Number(r.upah_qc ?? setorQc), potongNota: Number(r.potong_nota || 0), denda: Number(r.denda || 0),
+    notaMenunggu: Number(r.nota_menunggu || 0), notaMenungguNomor: r.nota_menunggu_nomor || [],
     antarCv: tagihan.some((t) => t.antar_cv), perkiraan: r.jenis === 'perkiraan', vendorId: r.vendor_id || '',
     belumDijurnal: tagihan.some((t) => !t.terjurnal && Number(t.nilai) > 0.5),
     menungguBayar: terbuka[0] ? hariTerlambat(terbuka[0], hariIni) : null,
@@ -176,12 +179,19 @@ export function barisPoCmtLunas(cmt = [], sudah = new Set()) {
       key: `pocmt-lunas-${k}`, src: 'pocmt', jenis: 'cmt', status: 'lunas', nomor: po || r.nomor, pihak: r.pihak, ref: '',
       tanggal: r.tanggal, jatuhTempo: null, total: 0, dibayar: 0, sisa: 0, tertagih: 0, terjadwalSisa: 0, boleh: 0,
       ditahan: 0, setorQc: 0, pcsSetor: 0, pcsDiPenjahit: 0, komitmen: 0, entity: r.entity, terlambat: null,
+      upahQc: 0, potongNota: 0, denda: 0, notaMenunggu: 0, notaMenungguNomor: [],
       raw: { po_number: po, vendor_name: r.pihak, tagihan: [] },
     });
+    const nota = Number(r.raw.nota_aksesoris_dipotong || 0);
+    const denda = Number(r.raw.denda_dipotong || 0);
     x.total += r.total; x.dibayar += r.dibayar; x.setorQc += r.total; x.pcsSetor += Number(r.raw.total_pcs || 0);
+    x.upahQc += r.total + nota + denda; x.potongNota += nota; x.denda += denda;
     x.ref = `Lolos QC ${x.pcsSetor.toLocaleString('id-ID')} pcs ${fmt(x.setorQc)} · lunas`;
     x.raw.tagihan.push({ id: r.raw.id, nomor: r.nomor, tanggal: r.tanggal, nilai: r.total, dibayar: r.dibayar,
-      boleh_dibayar: 0, sisa: 0, pcs: Number(r.raw.total_pcs || 0), terjurnal: !!r.raw.gl_posted });
+      boleh_dibayar: 0, sisa: 0, pcs: Number(r.raw.total_pcs || 0), terjurnal: !!r.raw.gl_posted,
+      upah: r.total + nota + denda, potong_nota: nota, denda,
+      nota_nomor: [...new Set((r.raw.potongan_nota_aksesoris || []).map((j) => j.nomor).filter(Boolean))],
+      denda_nomor: [...new Set((r.raw.potongan_denda || []).map((j) => j.nomor).filter(Boolean))] });
   });
   return Object.values(g);
 }
@@ -309,9 +319,15 @@ function RincianTagihanCmt({ row, bolehBayar, bolehJurnal, onClose, onPay, onPos
 /** Rincian satu PO × penjahit (13 Des 2026): angka ringkas + tagihan per QC (PAY-CMT) di bawahnya. */
 function RincianPoCmt({ row, manual, bolehBayar, bolehJurnal, onClose, onPay, onPost, onPosisi }) {
   const tagihan = row.raw.tagihan || [];
+  const adaPotongan = Number(row.potongNota || 0) > 0.5 || Number(row.denda || 0) > 0.5;
   const angka = [
     ['Upah PO', row.komitmen > 0 ? `${fmt(row.komitmen)}${row.pcsKomitmen ? ` · ${row.pcsKomitmen.toLocaleString('id-ID')} pcs` : ''}` : '—'],
-    ['Lolos QC (jadi hutang)', `${fmt(row.setorQc)} · ${row.pcsSetor.toLocaleString('id-ID')} pcs`],
+    ...(adaPotongan ? [
+      ['Upah lolos QC', `${fmt(row.upahQc)} · ${row.pcsSetor.toLocaleString('id-ID')} pcs`],
+      ['Potongan nota aksesoris', row.potongNota > 0.5 ? `− ${fmt(row.potongNota)}` : '—'],
+      ['Potongan denda', row.denda > 0.5 ? `− ${fmt(row.denda)}` : '—'],
+      ['Tagihan bersih (jadi hutang)', fmt(row.setorQc)],
+    ] : [['Lolos QC (jadi hutang)', `${fmt(row.setorQc)} · ${row.pcsSetor.toLocaleString('id-ID')} pcs`]]),
     ['Sudah dibayar', fmt(row.dibayar)],
     ['Bisa dibayar sekarang', fmt(row.boleh)],
     ['Masih di penjahit', row.terjadwalSisa > 0.5 ? `${fmt(row.terjadwalSisa)}${row.pcsDiPenjahit ? ` · ${row.pcsDiPenjahit.toLocaleString('id-ID')} pcs` : ''}` : '—'],
@@ -337,9 +353,15 @@ function RincianPoCmt({ row, manual, bolehBayar, bolehJurnal, onClose, onPay, on
           <div key={l}><div className="text-xs text-muted-foreground">{l}</div><div className="font-medium tabular-nums">{v}</div></div>
         ))}
       </div>
+      {row.notaMenunggu > 0.5 && (
+        <Notice tone="info" icon={Receipt} testId="hutang-rincian-pocmt-nota">
+          Nota aksesoris {(row.notaMenungguNomor || []).join(', ')} sisa {fmt(row.notaMenunggu)} akan memotong tagihan PO ini
+          saat barang berikutnya lolos QC. Bila PO ditutup dan masih bersisa, sisanya ditagih terpisah ke penjahit (Piutang).
+        </Notice>
+      )}
       <p className="text-xs text-muted-foreground">
         Upah jadi hutang saat barang dari penjahit lolos QC; setiap QC mencatat satu tagihan (nomor PAY-CMT) di bawah ini.
-        Bagian yang masih di penjahit belum bisa dibayar.
+        Potongan nota aksesoris dan denda mengurangi tagihannya. Bagian yang masih di penjahit belum bisa dibayar.
       </p>
       <Table data-testid="hutang-rincian-pocmt-tagihan">
         <TableHeader>
@@ -347,7 +369,9 @@ function RincianPoCmt({ row, manual, bolehBayar, bolehJurnal, onClose, onPay, on
             <TableHead>Tagihan per QC</TableHead>
             <TableHead>Tanggal QC</TableHead>
             <TableHead className="text-right">Pcs</TableHead>
-            <TableHead className="text-right">Nilai</TableHead>
+            {adaPotongan && <TableHead className="text-right">Upah</TableHead>}
+            {adaPotongan && <TableHead className="text-right">Potongan</TableHead>}
+            <TableHead className="text-right">{adaPotongan ? 'Tagihan bersih' : 'Nilai'}</TableHead>
             <TableHead className="text-right">Dibayar</TableHead>
             <TableHead className="text-right">Bisa dibayar</TableHead>
             <TableHead />
@@ -356,7 +380,7 @@ function RincianPoCmt({ row, manual, bolehBayar, bolehJurnal, onClose, onPay, on
         <TableBody>
           {tagihan.length === 0 && (
             <TableRow className="hover:bg-transparent">
-              <TableCell colSpan={7} className="p-0 [&>div]:py-6">
+              <TableCell colSpan={adaPotongan ? 9 : 7} className="p-0 [&>div]:py-6">
                 <EmptyState icon={Receipt} title="Belum ada barang yang lolos QC" description="Tagihan muncul saat barang dari penjahit lolos QC." />
               </TableCell>
             </TableRow>
@@ -366,6 +390,20 @@ function RincianPoCmt({ row, manual, bolehBayar, bolehJurnal, onClose, onPay, on
               <TableCell className="whitespace-nowrap">{t.nomor}</TableCell>
               <TableCell className="whitespace-nowrap">{t.tanggal ? formatDateID(t.tanggal) : '—'}</TableCell>
               <TableCell className="text-right tabular-nums">{Number(t.pcs || 0).toLocaleString('id-ID')}</TableCell>
+              {adaPotongan && <TableCell className="text-right tabular-nums whitespace-nowrap">{fmt(t.upah ?? t.nilai)}</TableCell>}
+              {adaPotongan && (
+                <TableCell className="text-right tabular-nums whitespace-nowrap">
+                  {Number(t.potong_nota || 0) + Number(t.denda || 0) > 0.5 ? (
+                    <>
+                      <span className="block">− {fmt(Number(t.potong_nota || 0) + Number(t.denda || 0))}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {[Number(t.potong_nota || 0) > 0.5 && `nota ${(t.nota_nomor || []).join(', ') || 'aksesoris'}`,
+                          Number(t.denda || 0) > 0.5 && `denda ${(t.denda_nomor || []).join(', ')}`.trim()].filter(Boolean).join(' · ')}
+                      </span>
+                    </>
+                  ) : '—'}
+                </TableCell>
+              )}
               <TableCell className="text-right tabular-nums whitespace-nowrap">{fmt(t.nilai)}</TableCell>
               <TableCell className="text-right tabular-nums whitespace-nowrap">{fmt(t.dibayar)}</TableCell>
               <TableCell className="text-right tabular-nums whitespace-nowrap">{fmt(t.boleh_dibayar)}</TableCell>

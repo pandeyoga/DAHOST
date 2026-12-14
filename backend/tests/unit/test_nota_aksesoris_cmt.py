@@ -204,10 +204,10 @@ def test_nota_terbit_piutang_cmt_dan_pendapatan_lain_buku_da(env):
     assert db.rahaza_ar_invoices.docs[0]["id"] == doc["id"]
     ship = db.vendor_shipments.docs[0]
     assert ship["nota_aksesoris_number"] == "NAC-00001" and ship["nota_aksesoris_status"] == "terbit"
-    # akun 1-1307 & 4-9400 dibuat bila belum ada (buku DA)
+    # akun 1-1307 & 4-9400 dibuat bila belum ada — berlaku di kedua CV (14 Des: nota PO maklon terbit di CV Sukma)
     made = {a["code"]: a for a in db.rahaza_coa_accounts.docs}
     assert made["1-1307"]["type"] == "ASSET" and made["4-9400"]["type"] == "OTHER_INCOME"
-    assert made["4-9400"]["entities"] == ["DA"]
+    assert made["4-9400"]["entities"] == ["DA", "SMU"]
     with pytest.raises(HTTPException) as e:                                   # satu nota aktif per kiriman
         run(nac.buat(db, shipment=s, lines=nac.baris_dari_hitungan(CALC_AKS, _harga()["harga"]),
                      cara_bayar="langsung", user=USER))
@@ -230,43 +230,101 @@ def test_semua_gratis_tidak_ada_nota_dan_tim_sendiri_tidak_dijual(env):
 
 
 # ══════════════════════════════ potong tagihan jahit ══════════════════════════════
-def test_potong_tagihan_da_po_ini_dulu_lalu_terlama(env):
+def test_potong_tagihan_hanya_dari_po_nota_itu(env):
+    """Owner 14 Des 2026: bawaan potong hutang DARI PO TERSEBUT — tagihan PO lain penjahit yang sama tidak disentuh;
+    sisa menunggu tagihan PO ini berikutnya."""
     db, jes = env["db"], env["jes"]
     db.dewi_cmt_payments.docs = [_bill("lama", "POX", 100000, created="2026-11-01"),
                                  _bill("po1", "PO1", 60000, created="2026-11-10")]
     s = _ship(db)
     doc = run(nac.buat(db, shipment=s, lines=nac.baris_dari_hitungan(CALC_AKS, _harga()["harga"]),
                        cara_bayar="potong_tagihan", user=USER))
-    # 134.000 → tagihan PO ini 60.000 dulu, lalu tagihan terlama 74.000
-    assert [(p["nomor"], p["jumlah"], p["entity"]) for p in doc["potongan"]] == [
-        ("PAY-CMT-po1", 60000.0, "DA"), ("PAY-CMT-lama", 74000.0, "DA")]
-    assert (doc["paid_amount"], doc["balance"], doc["status"], doc["jumlah_dipotong"]) == (134000.0, 0.0, "paid", 134000.0)
+    assert [(p["nomor"], p["jumlah"], p["entity"]) for p in doc["potongan"]] == [("PAY-CMT-po1", 60000.0, "DA")]
+    assert (doc["paid_amount"], doc["balance"], doc["status"], doc["jumlah_dipotong"]) == (
+        60000.0, 74000.0, "partial_paid", 60000.0)
     offs = [j for j in jes if j["source_module"] == "cmt_accessory_offset"]
-    assert [_lines(j) for j in offs] == [{(AP_SUB, "D"): 60000.0, (AR_SUB, "C"): 60000.0},
-                                        {(AP_SUB, "D"): 74000.0, (AR_SUB, "C"): 74000.0}]
+    assert [(_lines(j), j["entity"]) for j in offs] == [({(AP_SUB, "D"): 60000.0, (AR_SUB, "C"): 60000.0}, "DA")]
     bills = {b["id"]: b for b in db.dewi_cmt_payments.docs}
-    assert bills["po1"]["net_amount"] == 0.0 and bills["lama"]["net_amount"] == 26000.0
-    assert bills["lama"]["nota_aksesoris_dipotong"] == 74000.0 and "denda_dipotong" not in bills["lama"]
-    assert bills["lama"]["potongan_nota_aksesoris"][0]["nomor"] == "NAC-00001"
-    assert bills["lama"]["subtotal"] == 100000                              # HPP PO membaca subtotal: tidak berubah
+    assert bills["po1"]["net_amount"] == 0.0 and bills["lama"]["net_amount"] == 100000
+    assert bills["po1"]["nota_aksesoris_dipotong"] == 60000.0 and "denda_dipotong" not in bills["po1"]
+    assert bills["po1"]["potongan_nota_aksesoris"][0]["nomor"] == "NAC-00001"
+    assert bills["po1"]["subtotal"] == 60000                                # HPP PO membaca subtotal: tidak berubah
+    assert "nota_aksesoris_dipotong" not in bills["lama"]
     with pytest.raises(HTTPException):                                      # sudah memotong → tidak bisa dibatalkan
         run(nac.batal(db, doc["id"], USER, "salah harga"))
+    # tagihan PO lain lahir → tidak dipotong; tagihan PO ini berikutnya → sisa 74.000 dipotong
+    db.dewi_cmt_payments.docs.append(_bill("lain", "POX", 90000))
+    assert run(nac.potong_tagihan_baru(db, "lain", USER)) == []
+    db.dewi_cmt_payments.docs.append(_bill("po1b", "PO1", 80000))
+    assert run(nac.potong_tagihan_baru(db, "po1b", USER)) == [{"nomor": "NAC-00001", "dipotong": 74000.0}]
 
 
-def test_tagihan_cv_sukma_dipotong_lewat_pasangan_antar_cv(env):
+def test_nota_po_maklon_terbit_di_cv_sukma_dan_potong_satu_buku(env):
+    """Owner 14 Des 2026: aksesoris PO maklon sudah dipindahkan DA → Sukma (NA-DA), jadi Sukma yang menjual ke CMT
+    dan memperoleh untungnya. Nota + potongan di buku CV Sukma; tidak ada pasangan antar CV."""
     db, jes = env["db"], env["jes"]
-    db.dewi_cmt_payments.docs = [_bill("mk", "PO2", 500000, entity="SMU")]
+    db.dewi_cmt_payments.docs = [_bill("mk", "PO2", 500000, entity="SMU"), _bill("da", "PO1", 70000, entity="DA")]
     s = _ship(db, po="PO2")
     doc = run(nac.buat(db, shipment=s, lines=nac.baris_dari_hitungan(CALC_AKS, _harga()["harga"]),
                        cara_bayar="potong_tagihan", user=USER))
-    assert doc["entity"] == "DA" and doc["status"] == "paid" and doc["potongan"][0]["antar_cv"] is True
-    smu, da = [j for j in jes if j["source_module"] == "cmt_accessory_offset"]
-    assert smu["entity"] == "SMU" and _lines(smu) == {(AP_SUB, "D"): 134000.0, (IC_SMU_AP, "C"): 134000.0}
-    assert da["entity"] == "DA" and _lines(da) == {(IC_DA_AR, "D"): 134000.0, (AR_SUB, "C"): 134000.0}
-    for j, lawan in ((smu, "DA"), (da, "SMU")):
-        assert j["labels"]["intercompany"] and j["labels"]["counterparty_entity"] == lawan
-        assert j["labels"]["ic_kind"] == ic.KIND_CMT_ACCESSORY_OFFSET
-    assert db.dewi_cmt_payments.docs[0]["net_amount"] == 366000.0
+    assert doc["entity"] == "SMU" and doc["status"] == "paid" and doc["potongan"][0]["antar_cv"] is False
+    terbit, pot = jes
+    assert terbit["entity"] == "SMU" and _lines(terbit) == {(AR_SUB, "D"): 134000.0, ("4-9400", "C"): 134000.0}
+    assert pot["entity"] == "SMU" and _lines(pot) == {(AP_SUB, "D"): 134000.0, (AR_SUB, "C"): 134000.0}
+    assert not pot["labels"] and not terbit["labels"]
+    bills = {b["id"]: b for b in db.dewi_cmt_payments.docs}
+    assert bills["mk"]["net_amount"] == 366000.0 and bills["da"]["net_amount"] == 70000
+    assert nac.ringkas(doc)["entity"] == "SMU"
+    # nota PO internal tetap terbit di DA
+    s1 = _ship(db, "SJ9")
+    assert run(nac.buat(db, shipment=s1, lines=nac.baris_dari_hitungan(CALC_AKS, _harga()["harga"]),
+                        cara_bayar="langsung", user=USER))["entity"] == "DA"
+
+
+def test_po_ditutup_sisa_nota_ditagih_terpisah(env):
+    db, jes = env["db"], env["jes"]
+    db.dewi_cmt_payments.docs = [_bill("po1", "PO1", 50000)]
+    s = _ship(db)
+    doc = run(nac.buat(db, shipment=s, lines=nac.baris_dari_hitungan(CALC_AKS, _harga()["harga"]),
+                       cara_bayar="potong_tagihan", user=USER))
+    assert doc["balance"] == 84000.0
+    tunai = run(nac.buat(db, shipment=_ship(db, "SJ2"), lines=nac.baris_dari_hitungan(CALC_AKS, {"KCG": 1000, "REN": 0}),
+                         cara_bayar="langsung", user=USER))
+    n_je = len(jes)
+    hasil = run(nac.sisa_ke_piutang(db, "PO1", USER))
+    assert hasil == [{"nomor": "NAC-00001", "sisa": 84000.0}] and len(jes) == n_je      # tanpa jurnal baru
+    n = next(x for x in db.rahaza_ar_invoices.docs if x["id"] == doc["id"])
+    assert n["cara_bayar"] == "langsung" and n["balance"] == 84000.0 and n["dialihkan_ke_piutang"]["sisa"] == 84000.0
+    assert "ditagih terpisah" in n["notes"]
+    assert next(x for x in db.rahaza_ar_invoices.docs if x["id"] == tunai["id"]).get("dialihkan_ke_piutang") is None
+    assert run(nac.sisa_ke_piutang(db, "PO1", USER)) == []                               # tidak dobel
+    # dipanggil dari Tutup PO (dua jalur: penuh & kurang)
+    src = (REPO / "backend" / "routes" / "production_pos.py").read_text(encoding="utf-8")
+    assert src.count("await _nota_tutup(db, po_id, user)") == 2
+
+
+def test_harga_bawaan_dari_po_lalu_master(env):
+    db = env["db"]
+    db.rahaza_materials.docs = [{"id": "KCG", "harga_jual_cmt": 60.0}, {"id": "REN", "harga_jual_cmt": 1100.0},
+                                {"id": "LBL", "harga_jual_cmt": None}]
+    db.po_accessories.docs = [{"po_id": "PO1", "accessory_id": "REN", "harga_jual_cmt_dasar": 1200.0}]
+    b = run(nac.harga_bawaan_dasar(db, "PO1", ["KCG", "REN", "LBL"]))
+    assert b == {"KCG": {"dasar": 60.0, "sumber": "master"}, "REN": {"dasar": 1200.0, "sumber": "PO"}}
+    rows = nac.pasang_harga_bawaan(nac.baris_kiriman([
+        {"material_id": "KCG", "code": "A-KCG", "name": "Kancing", "qty_handover": 3, "qty_base": 432, "value": 21600},
+        {"material_id": "LBL", "code": "A-LBL", "name": "Label", "qty_handover": 5, "qty_base": 5, "value": 500}]), b)
+    assert (rows[0]["harga_bawaan"], rows[0]["harga_sumber"]) == (8640.0, "master")       # 60 × isi 144 per gross
+    assert "harga_bawaan" not in rows[1]
+    from core.kirim_cmt import harga_jual_bawaan
+    assert harga_jual_bawaan({"harga_jual_cmt_dasar": 70}, {"harga_jual_cmt": 60}) == {
+        "harga_jual_dasar": 70.0, "harga_jual_sumber": "PO"}
+    assert harga_jual_bawaan({}, {"harga_jual_cmt": 0}) == {"harga_jual_dasar": 0.0, "harga_jual_sumber": "master"}
+    assert harga_jual_bawaan({}, {}) == {"harga_jual_dasar": None, "harga_jual_sumber": ""}
+    from routes.dewi_accessories_items import harga_jual_cmt
+    assert harga_jual_cmt("") is None and harga_jual_cmt("1500") == 1500.0 and harga_jual_cmt(0) == 0.0
+    for bad in ("-1", "abc"):
+        with pytest.raises(HTTPException):
+            harga_jual_cmt(bad)
 
 
 def test_tanpa_tagihan_menunggu_lalu_memotong_tagihan_berikutnya(env):
@@ -415,7 +473,8 @@ def test_profil_subledger_nomor_dan_penjaga_keuangan_terdaftar():
 def test_layar_satu_form_produksi_maklon_portal_vendor_dan_keuangan():
     erp = REPO / "frontend" / "src" / "components" / "erp"
     isian = (erp / "engine" / "kirim" / "NotaAksesorisIsian.jsx").read_text(encoding="utf-8")
-    for frag in ("HPP", "Harga jual", "Potong tagihan jahit", "Dibayar langsung", "isi 0 bila gratis"):
+    for frag in ("HPP", "Harga jual", "Potong tagihan jahit", "Ditagih terpisah (piutang)", "isi 0 bila gratis",
+                 "harga_bawaan", "dari master"):
         assert frag in isian, frag
     form = (erp / "engine" / "kirim" / "KirimanForm.jsx").read_text(encoding="utf-8")
     assert "NotaAksesorisIsian" in form and "nota_aksesoris" in form

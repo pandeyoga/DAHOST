@@ -1,14 +1,14 @@
 /**
  * AccessoriesReports — Portal Aksesoris › Laporan.
  *
- * Bagian: Stok · Pemakaian · Biaya (PanelTabs standar di baris penyaring; satu cetakan PageLayout).
- * Stok memakai /api/acc/items. Pemakaian & Biaya belum tersedia di server — ditampilkan apa adanya
- * (dulu berjudul "Coming Soon").
+ * Bagian: Stok · Mutasi harian · Cek silang · Biaya (PanelTabs standar di baris penyaring; satu cetakan PageLayout).
+ * Stok memakai /api/acc/items. Mutasi harian & Cek silang (owner 14 Des 2026, dulu tab "Pemakaian" kosong) memakai
+ * /api/acc/mutasi-harian — `accessory/MutasiHarianAksesoris.jsx`. Biaya belum tersedia di server.
  *
  * Standar UI/UX v2 (8 Nov 2026): penyaring satu baris, tabel standar (kartu ringkas di HP), unduh Excel/CSV.
  */
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { AlertTriangle, BarChart3, Package, RefreshCw, Search, Wallet } from 'lucide-react';
+import { AlertTriangle, Package, RefreshCw, Search, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -19,6 +19,8 @@ import PaginationLite, { useClientPagination } from '@/components/ui/pagination-
 import PanelTabs from '@/components/ui/panel-tabs';
 import PageLayout from './layout/PageLayout';
 import { EmptyState, Notice, StatusBadge } from './moduleAtoms';
+import { periodFromPreset } from './finance/PeriodPicker';
+import { CekSilangTab, MutasiHarianTab } from './accessory/MutasiHarianAksesoris';
 
 const API = process.env.REACT_APP_BACKEND_URL || '';
 const fmtNum = (n) => Number(n || 0).toLocaleString('id-ID');
@@ -80,7 +82,7 @@ function StockLevelTab({ token, tabs }) {
 
   return (
     <PageLayout testId="acc-reports-stock" title="Laporan"
-      subtitle="Laporan stok, pemakaian, dan biaya aksesoris."
+      subtitle="Laporan stok, mutasi harian, cek silang, dan biaya aksesoris."
       filters={<>
         {tabs}
         <div className="relative w-full sm:w-64">
@@ -130,18 +132,9 @@ function StockLevelTab({ token, tabs }) {
 }
 
 // ── Tab yang belum tersedia ──────────────────────────────────────────────────
-function UsageTab({ tabs }) {
-  return (
-    <PageLayout testId="acc-reports-usage" title="Laporan" subtitle="Laporan stok, pemakaian, dan biaya aksesoris." filters={tabs}>
-      <EmptyState icon={BarChart3} title="Laporan pemakaian belum tersedia"
-        description="Nantinya berisi rekap pemakaian aksesoris per periode, divisi, dan item." />
-    </PageLayout>
-  );
-}
-
 function CostTab({ tabs }) {
   return (
-    <PageLayout testId="acc-reports-cost" title="Laporan" subtitle="Laporan stok, pemakaian, dan biaya aksesoris." filters={tabs}>
+    <PageLayout testId="acc-reports-cost" title="Laporan" subtitle="Laporan stok, mutasi harian, cek silang, dan biaya aksesoris." filters={tabs}>
       <EmptyState icon={Wallet} title="Analisis biaya belum tersedia"
         description="Nantinya berisi biaya aksesoris, termasuk HPP per unit produksi." />
     </PageLayout>
@@ -150,18 +143,21 @@ function CostTab({ tabs }) {
 
 const TABS = [
   { key: 'stock', label: 'Stok', Component: StockLevelTab },
-  { key: 'usage', label: 'Pemakaian', Component: UsageTab },
+  { key: 'mutasi', label: 'Mutasi harian', Component: MutasiHarianTab },
+  { key: 'cek', label: 'Cek silang', Component: CekSilangTab },
   { key: 'cost', label: 'Biaya', Component: CostTab },
 ];
 
 export default function AccessoriesReports({ token }) {
   const [tab, setTab] = useState('stock');
+  // periode dipakai bersama tab Mutasi harian & Cek silang (pindah tab tidak mengulang pilihan)
+  const [periode, setPeriode] = useState(() => periodFromPreset('month'));
   const aktif = TABS.find((t) => t.key === tab) || TABS[0];
   const Isi = aktif.Component;
   const tabs = <PanelTabs tabs={TABS} value={tab} onChange={setTab} testId="acc-reports-tab" ariaLabel="Jenis laporan" />;
   return (
     <div data-testid="accessories-reports">
-      <Isi token={token} tabs={tabs} />
+      <Isi token={token} tabs={tabs} periode={periode} onPeriode={setPeriode} />
     </div>
   );
 }

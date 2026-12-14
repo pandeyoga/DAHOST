@@ -2,7 +2,7 @@
  * Kirim ke CMT › tab "Nota aksesoris" (Portal Produksi = Portal Maklon). Owner 11 Nov 2026: "invoice juga bisa
  * diterbitkan untuk setiap transaksi" → satu nota per penyerahan (Kirim ke CMT, kiriman tambahan/pengganti, serah
  * permintaan vendor di Portal Aksesoris) + REKAP gabungan per CMT per periode (PDF).
- * Nota dari CV Dewi Aditya untuk semua PO, jadi daftar ini tidak disaring per portal.
+ * Penerbit = CV pemilik PO (14 Des 2026: PO maklon → CV Sukma, lainnya → CV Dewi Aditya); daftar tidak disaring per portal.
  * Server: `GET /kirim-cmt/nota-aksesoris`, `/kirim-cmt/nota-aksesoris-rekap/pdf`.
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -23,6 +23,7 @@ import { ringkasBayar, unduhNotaPdf } from './NotaAksesorisKiriman';
 
 const NADA = { issued: 'warning', overdue: 'warning', partial_paid: 'warning', paid: 'success', cancelled: 'muted' };
 const TERBUKA = ['issued', 'overdue', 'partial_paid'];
+const penerbit = (r) => (r.entity === 'SMU' ? 'CV Sukma' : 'CV Dewi Aditya');
 
 /** Unduh PDF rekap gabungan nota satu CMT per periode (dipakai juga Portal Vendor). */
 export async function unduhRekapPdf({ vendorId = '', from = '', to = '' }) {
@@ -89,11 +90,12 @@ export default function NotaTab() {
         <Button type="button" variant="outline" size="icon" title="Muat ulang" aria-label="Muat ulang" onClick={load}>
           <RefreshCw className="w-4 h-4" /></Button>
         <TombolUnduh namaBerkas="nota-aksesoris-cmt" baris={shown} kolom={[
-          { label: 'No. nota', nilai: (r) => r.invoice_number }, { label: 'Tanggal', nilai: (r) => formatDateID(r.issue_date) },
+          { label: 'No. nota', nilai: (r) => r.invoice_number }, { label: 'Penerbit', nilai: penerbit },
+          { label: 'Tanggal', nilai: (r) => formatDateID(r.issue_date) },
           { label: 'Vendor CMT', nilai: (r) => r.vendor_name }, { label: 'Sumber', nilai: (r) => r.sumber_label },
           { label: 'PO', nilai: (r) => r.po_number || '' }, { label: 'Total', nilai: (r) => Number(r.total) || 0 },
           { label: 'Dipotong tagihan', nilai: (r) => Number(r.jumlah_dipotong) || 0 },
-          { label: 'Dibayar langsung', nilai: (r) => Number(r.dibayar_langsung) || 0 },
+          { label: 'Dibayar terpisah', nilai: (r) => Number(r.dibayar_langsung) || 0 },
           { label: 'Sisa', nilai: (r) => Number(r.balance) || 0 }, { label: 'Status', nilai: (r) => r.status_label }]} />
         <Button type="button" variant="outline" disabled={!vendorId} onClick={() => unduhRekapPdf({ vendorId, ...period })}
           title={vendorId ? `Rekap gabungan nota ${vendorName} untuk periode ini` : 'Pilih vendor CMT dulu'}
@@ -102,7 +104,7 @@ export default function NotaTab() {
       summary={rows && (
         <p className="text-sm" data-testid="kirim-nota-ringkasan">
           {shown.length} nota · total <b className="tabular-nums">{fmtRp(sum('total'))}</b> · dipotong tagihan jahit {fmtRp(sum('jumlah_dipotong'))}
-          {' '}· dibayar langsung {fmtRp(sum('dibayar_langsung'))} · sisa <b className="tabular-nums">{fmtRp(sum('balance'))}</b>
+          {' '}· dibayar terpisah {fmtRp(sum('dibayar_langsung'))} · sisa <b className="tabular-nums">{fmtRp(sum('balance'))}</b>
           {!vendorId && <span className="text-muted-foreground"> — pilih vendor CMT untuk mencetak rekap gabungannya.</span>}
         </p>
       )}>
@@ -126,7 +128,8 @@ export default function NotaTab() {
             )}
             {shown.map((r) => (
               <TableRow key={r.id} data-testid={`kirim-nota-row-${r.invoice_number}`}>
-                <TableCell className="font-medium whitespace-nowrap">{r.invoice_number}</TableCell>
+                <TableCell className="font-medium whitespace-nowrap">{r.invoice_number}
+                  <span className="block text-xs font-normal text-muted-foreground">{penerbit(r)}</span></TableCell>
                 <TableCell className="text-sm whitespace-nowrap">{formatDateID(r.issue_date)}</TableCell>
                 <TableCell className="text-sm">{r.vendor_name}</TableCell>
                 <TableCell className="text-sm">{r.sumber_label}

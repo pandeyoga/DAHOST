@@ -1,7 +1,7 @@
 /**
  * Nota aksesoris SATU kiriman — bagian rincian kiriman (Portal Produksi = Portal Maklon). Owner 10–11 Nov 2026.
  *
- *   • Sudah ada nota: nomor, total, cara bayar, yang sudah dipotong dari tagihan jahit / dibayar langsung, sisa;
+ *   • Sudah ada nota: nomor, total, cara bayar, yang sudah dipotong dari tagihan jahit / ditagih terpisah, sisa;
  *     Cetak nota · Potong dari tagihan jahit · Batalkan (hanya bila belum dibayar/dipotong).
  *   • Belum ada (kiriman sejak cutoff, kiriman tambahan/pengganti, atau terlewat): "Buat nota aksesoris" →
  *     formulir isian pendek dengan harga per satuan serah (HPP sebagai acuan).
@@ -44,7 +44,7 @@ export async function unduhNotaPdf(nota) {
 export function ringkasBayar(n) {
   const parts = [];
   if (Number(n.jumlah_dipotong) > 0) parts.push(`dipotong dari tagihan jahit ${fmtRp(n.jumlah_dipotong)}`);
-  if (Number(n.dibayar_langsung) > 0) parts.push(`dibayar langsung ${fmtRp(n.dibayar_langsung)}`);
+  if (Number(n.dibayar_langsung) > 0) parts.push(`dibayar terpisah ${fmtRp(n.dibayar_langsung)}`);
   parts.push(`sisa ${fmtRp(n.balance)}`);
   return parts.join(' · ');
 }

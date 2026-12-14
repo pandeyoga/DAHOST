@@ -212,7 +212,7 @@ function MasterTab({ token, onRefreshDash, onOpenValuation, title, subtitle }) {
   const [statusF, setStatusF]   = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editItem, setEditItem] = useState(null);
-  const [form, setForm]         = useState({ code:'', name:'', category_id:'', sub_category:'', unit:'pcs', description:'', min_stock:0, unit_cost:0, supplier:'', supplier_id:'', notes:'', uoms:[], purchase_uom:'', issue_uom:'', display_uom:'', pack_unit:'pack', pack_size:1, display_in_packs:false });
+  const [form, setForm]         = useState({ code:'', name:'', category_id:'', sub_category:'', unit:'pcs', description:'', min_stock:0, unit_cost:0, harga_jual_cmt:'', supplier:'', supplier_id:'', notes:'', uoms:[], purchase_uom:'', issue_uom:'', display_uom:'', pack_unit:'pack', pack_size:1, display_in_packs:false });
   const [showMove, setShowMove] = useState(null); // {id, name, action:'in'|'out'}
   // 18 Nov 2026 (owner: "tambah juga untuk aksesoris dan kain"): tambah qty TANPA pembelian (stok lama / ditemukan)
   const [tambahItem, setTambahItem] = useState(null);
@@ -268,8 +268,8 @@ function MasterTab({ token, onRefreshDash, onOpenValuation, title, subtitle }) {
   const cats = [...new Map(items.filter(i => i.category)
     .map(i => [i.category_id || i.category, i.category])).entries()];
 
-  const openAdd = () => { setEditItem(null); setFormErr(''); setForm({ code:'', name:'', category_id:'', sub_category:'', unit:'pcs', description:'', min_stock:0, unit_cost:0, supplier:'', supplier_id:'', notes:'', uoms:[], purchase_uom:'', issue_uom:'', display_uom:'', pack_unit:'pack', pack_size:1, display_in_packs:false }); setShowForm(true); };
-  const openEdit = it => { setEditItem(it); setFormErr(''); setForm({ code: it.code||'', name: it.name||'', category_id: it.category_id||'', sub_category: it.sub_category||'', unit: it.unit||'pcs', description: it.description||'', min_stock: it.min_stock||0, unit_cost: it.unit_cost||0, supplier: it.supplier||'', supplier_id: it.supplier_id||'', notes: it.notes||'', uoms: resolveUoms(it), purchase_uom: purchaseUomOf(it), issue_uom: issueUomOf(it), display_uom: displayUomOf(it), pack_unit: it.pack_unit||'pack', pack_size: it.pack_size||1, display_in_packs: it.display_in_packs||false }); setShowForm(true); };
+  const openAdd = () => { setEditItem(null); setFormErr(''); setForm({ code:'', name:'', category_id:'', sub_category:'', unit:'pcs', description:'', min_stock:0, unit_cost:0, harga_jual_cmt:'', supplier:'', supplier_id:'', notes:'', uoms:[], purchase_uom:'', issue_uom:'', display_uom:'', pack_unit:'pack', pack_size:1, display_in_packs:false }); setShowForm(true); };
+  const openEdit = it => { setEditItem(it); setFormErr(''); setForm({ code: it.code||'', name: it.name||'', category_id: it.category_id||'', sub_category: it.sub_category||'', unit: it.unit||'pcs', description: it.description||'', min_stock: it.min_stock||0, unit_cost: it.unit_cost||0, harga_jual_cmt: it.harga_jual_cmt ?? '', supplier: it.supplier||'', supplier_id: it.supplier_id||'', notes: it.notes||'', uoms: resolveUoms(it), purchase_uom: purchaseUomOf(it), issue_uom: issueUomOf(it), display_uom: displayUomOf(it), pack_unit: it.pack_unit||'pack', pack_size: it.pack_size||1, display_in_packs: it.display_in_packs||false }); setShowForm(true); };
 
   const save = async () => {
     if (!form.name.trim()) return;
@@ -385,6 +385,10 @@ function MasterTab({ token, onRefreshDash, onOpenValuation, title, subtitle }) {
     { kunci: 'hpp', label: 'Harga satuan', rata: 'kanan', isi: (it) => ((it.unit_cost || 0) > 0
       ? <span className="tabular-nums">{fmtRp(it.unit_cost)}</span>
       : <span className="text-[hsl(var(--warning-text))]" title="Belum ada harga satuan — selisih opname tidak akan masuk jurnal keuangan">belum diisi</span>) },
+    // 14 Des 2026 (owner): master harga jual ke CMT — bawaan isian nota aksesoris
+    { kunci: 'hjual', label: 'Harga jual ke CMT', rata: 'kanan', isi: (it) => (it.harga_jual_cmt === null || it.harga_jual_cmt === undefined
+      ? <span className="text-muted-foreground">—</span>
+      : <span className="tabular-nums">{fmtRp(it.harga_jual_cmt)}</span>) },
     { kunci: 'nilai', label: 'Nilai stok', rata: 'kanan', isi: (it) => (
       <span className="tabular-nums text-muted-foreground">{(it.stock_value || 0) > 0 ? fmtRp(it.stock_value) : '—'}</span>) },
     { kunci: 'status', label: 'Status', isi: (it) => <Lencana peta={STOCK_STATUS} status={it.stock_status} /> },
@@ -442,6 +446,7 @@ function MasterTab({ token, onRefreshDash, onOpenValuation, title, subtitle }) {
             { label: 'Satuan', nilai: (it) => it.unit },
             { label: 'Stok minimum', nilai: (it) => Number(it.min_stock || 0) },
             { label: 'Harga satuan (Rp)', nilai: (it) => Number(it.unit_cost || 0) },
+            { label: 'Harga jual ke CMT (Rp)', nilai: (it) => (it.harga_jual_cmt === null || it.harga_jual_cmt === undefined ? '' : Number(it.harga_jual_cmt)) },
             { label: 'Nilai stok (Rp)', nilai: (it) => Number(it.stock_value || 0) },
             { label: 'Status', nilai: (it) => (STOCK_STATUS[it.stock_status] || {}).label || '' },
             { label: 'Supplier', nilai: (it) => it.supplier || '' },
@@ -526,6 +531,12 @@ function MasterTab({ token, onRefreshDash, onOpenValuation, title, subtitle }) {
               placeholder="0" data-testid="acc-unit-cost-input" />
           </Isian>
         )}
+        <Isian label={`Harga jual ke CMT per ${form.unit || 'satuan'} (Rp)`} htmlFor="acc-harga-jual"
+          petunjuk="Mengisi otomatis nota aksesoris saat diserahkan ke CMT luar, bila PO belum punya harga. Tetap bisa diubah per kiriman. Kosongkan bila belum ada harga; 0 = gratis.">
+          <MoneyInput id="acc-harga-jual" value={form.harga_jual_cmt ?? ''}
+            onChange={e=>setForm({...form,harga_jual_cmt:e.target.value})}
+            placeholder="Belum ada harga" data-testid="acc-harga-jual-input" />
+        </Isian>
 
         {/* Satuan & kemasan berjenjang (maks 3 tingkat) — SSOT lib/uom.js */}
         <UomEditor
