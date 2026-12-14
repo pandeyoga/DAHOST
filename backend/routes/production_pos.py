@@ -680,6 +680,18 @@ async def _denda_tutup(db, po: dict, masukan: dict, user: dict) -> list:
     return [serialize_doc(d) for d in await denda_po.terapkan(db, po, plan, user)]
 
 
+async def _nota_tutup(db, po_id: str, user: dict) -> list:
+    """14 Des 2026 (owner): PO ditutup → sisa nota aksesoris "potong tagihan" PO ini ditagih terpisah (piutang CMT).
+    Tidak pernah menggagalkan penutupan PO."""
+    try:
+        from core import nota_aksesoris_cmt
+        return await nota_aksesoris_cmt.sisa_ke_piutang(db, po_id, user)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception('sisa nota aksesoris PO %s gagal dialihkan ke piutang', po_id)
+        return []
+
+
 async def _close_po_checked(db, po: dict, body: dict, user: dict, *, short_endpoint: bool):
     from routes.production_maklon_bridge import compute_po_fulfillment
     from core import denda_po
@@ -705,9 +717,10 @@ async def _close_po_checked(db, po: dict, body: dict, user: dict, *, short_endpo
             await try_sync_maklon_finance(db, po_id, user)
         from core import po_wip  # 2026-11-06 (Tahap 2, paket HPP): sisa WIP PO → selisih produksi
         wip_close = await po_wip.on_po_closed(db, po, user)
+        nota = await _nota_tutup(db, po_id, user)
         await log_activity(user['id'], user['name'], 'Close PO', 'Production PO', f"Closed PO: {po.get('po_number')}")
         return {'success': True, 'status': 'Closed', 'qty_short': 0, 'lines': f.get('lines', []),
-                'wip_variance': serialize_doc(wip_close), 'denda': denda}
+                'wip_variance': serialize_doc(wip_close), 'denda': denda, 'nota_ke_piutang': nota}
     if reason not in CLOSE_SHORT_REASONS:
         raise HTTPException(400,
             f"PO masih kurang {qty_short} pcs ({short_lines_text(f.get('lines') or [])}). "
@@ -716,6 +729,7 @@ async def _close_po_checked(db, po: dict, body: dict, user: dict, *, short_endpo
     denda = await _denda_tutup(db, po, masukan, user)
     res = await _apply_close_short(db, po, f, reason, notes, user, post_completion)
     res['denda'] = denda
+    res['nota_ke_piutang'] = await _nota_tutup(db, po_id, user)
     return res
 
 

@@ -4,6 +4,7 @@ Endpoint (di bawah prefix /api/acc):
   GET  /valuation                  → ringkasan nilai persediaan aksesoris
                                      (per item + per kategori + total + item belum dinilai)
   GET  /valuation/movements        → mutasi aksesoris BERNILAI (kartu stok + jurnal)
+  GET  /mutasi-harian              → mutasi harian + cek silang per item (Laporan Aksesoris, 14 Des 2026)
   GET  /valuation/cost-history     → riwayat perubahan HPP (moving average / koreksi manual)
   POST /valuation/set-cost         → koreksi HPP manual (RBAC keuangan/penanggung jawab)
 
@@ -15,7 +16,7 @@ BELUM DINILAI (HPP = 0) — penyebab utama jurnal persediaan gagal terbentuk.
 from routes.shared import lolos_centang  # 14 Nov 2026 (tahap 2): centang owner dihormati
 from fastapi import APIRouter, Request, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import io
 import logging
 
@@ -107,6 +108,30 @@ async def get_valued_movements(request: Request,
             "post_error": r.get("post_error") or "",
         })
     return serialize_doc(out)
+
+
+@router.get("/mutasi-harian")
+async def get_mutasi_harian(request: Request, dari: str = Query(""), sampai: str = Query(""),
+                            arah: str = Query(""), cari: str = Query("")):
+    """Mutasi harian aksesoris (buku stok + dokumen asal, nilai & jurnal) dan cek silang per item — Portal Aksesoris ›
+    Laporan (owner 14 Des 2026: "untuk melihat pergerakan mutasi dan crosscheck"). Bawaan: awal bulan s.d. hari ini."""
+    await require_auth(request)
+    from core import mutasi_aksesoris
+    from utils.waktu import today_wib
+    hari_ini = today_wib()
+
+    def tanggal(v: str, bawaan: date) -> date:
+        if not v:
+            return bawaan
+        try:
+            return date.fromisoformat(str(v)[:10])
+        except ValueError:
+            raise HTTPException(400, "Tanggal periode tidak dikenali.")
+    d1, d2 = tanggal(dari, hari_ini.replace(day=1)), tanggal(sampai, hari_ini)
+    if abs((d2 - d1).days) > 370:
+        raise HTTPException(400, "Periode mutasi paling lama satu tahun.")
+    return serialize_doc(await mutasi_aksesoris.laporan(get_db(), dari=d1, sampai=d2, today=hari_ini,
+                                                        arah=arah, cari=cari))
 
 
 @router.get("/valuation/cost-history")

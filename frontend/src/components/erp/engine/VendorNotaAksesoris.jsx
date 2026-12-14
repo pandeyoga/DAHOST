@@ -1,7 +1,7 @@
 /**
  * Portal Vendor CMT › Nota Aksesoris — nota aksesoris yang dibeli CMT ini (permintaan owner 10–11 Nov 2026).
  * Hanya nota milik vendor yang masuk (server menyaring per vendor). Dibaca saja: nomor, kiriman/PO, total,
- * yang sudah dipotong dari tagihan jahit / dibayar langsung, sisa, dan PDF. Server: core/nota_aksesoris_cmt.py.
+ * yang sudah dipotong dari tagihan jahit / ditagih terpisah, sisa, dan PDF. Server: core/nota_aksesoris_cmt.py.
  * 11 Nov 2026: periode + "Cetak rekap" (rekap gabungan nota vendor ini untuk periode terpilih).
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -43,7 +43,7 @@ export default function VendorNotaAksesoris() {
 
   return (
     <PageLayout testId="vendor-nota-aksesoris" title="Nota aksesoris"
-      subtitle="Aksesoris yang Anda beli saat menerima kiriman — dipotong dari tagihan jahit atau dibayar langsung."
+      subtitle="Aksesoris yang Anda beli saat menerima kiriman — dipotong dari tagihan jahit atau ditagih terpisah."
       filters={<>
         <PeriodPicker value={period} onChange={setPeriod} presets={[ALL_TIME, ...PERIOD_PRESETS]} testId="vendor-nota-periode" />
         <FilterChips value={status} onChange={setStatus} ariaLabel="Status nota" testId="vendor-nota-status"

@@ -5,32 +5,38 @@ nominalnya harganya berapa bisa diinputkan saja langsung di portal produksi dan 
 hutang atau dibayar langsung."
 
 KEPUTUSAN OWNER (11 Nov 2026)
-  1. SEMUA aksesoris yang diserahkan ke CMT luar masuk nota. Harga jual per satuan serah DIKETIK setiap kiriman
-     (bisa beda per CMT dan berubah setiap saat — bukan master harga jual); TIDAK terisi otomatis; 0 = gratis.
-     Nilai stok (HPP) aksesoris ditampilkan sebagai acuan. Potongan & kain tidak pernah dijual.
-  2. Penerbit nota SELALU CV Dewi Aditya (stok aksesoris milik DA), juga untuk PO maklon.
-  3. Aksesoris TETAP dihitung di HPP PO (jurnal pengeluaran Kirim ke CMT tidak berubah). Seluruh nilai nota
-     dicatat sebagai pendapatan lain-lain.
+  1. SEMUA aksesoris yang diserahkan ke CMT luar masuk nota. Harga jual per satuan serah diisi setiap kiriman
+     (bisa beda per CMT dan berubah setiap saat); 0 = gratis. Nilai stok (HPP) aksesoris tampil sebagai acuan.
+     Potongan & kain tidak pernah dijual.
+  2. (diubah 14 Des, lihat di bawah)
+  3. Aksesoris TETAP dihitung di HPP PO senilai harga beli (jurnal pengeluaran Kirim ke CMT tidak berubah). Seluruh
+     nilai nota dicatat sebagai penjualan aksesoris ke CMT (pendapatan lain-lain).
   Tim jahit CV sendiri (vendor ber-`owner_entity`, mis. tim Sukma) bukan CMT luar → tidak dibuatkan nota
   (aturan yang sama dengan denda ke CMT, `core.denda_po`).
 
-DOKUMEN — piutang biasa, bukan modul kedua
-  Nota = satu dokumen `rahaza_ar_invoices` (`source_module='cmt_accessory'`, nomor `NAC-#####`) sehingga langsung
-  tampil di Keuangan › Piutang, umur piutang, dan "Bayar" (pembayaran tunai/transfer memakai jalur piutang yang sudah
-  ada; jurnal Dr Kas/Bank / Cr akun piutang nota). Lawan transaksi = vendor CMT (`vendor_id`), bukan pelanggan.
+PERUBAHAN OWNER (14 Des 2026)
+  * PENERBIT = CV pemilik PO: PO maklon → CV Sukma, PO internal / tanpa PO → CV Dewi Aditya. Untuk PO maklon
+    aksesoris sudah DIPINDAHKAN DA → Sukma seharga HPP (nota antar CV NA-DA, `core.intercompany`), lalu Sukma yang
+    menjual ke CMT dan memperoleh untungnya. Dulu penerbit selalu DA → Sukma membayar aksesoris yang sama dua kali.
+  * POTONG BON hanya dari tagihan jahit PO nota itu (nota tanpa PO: tagihan vendor itu di CV yang sama). Nota
+    menunggu tagihan PO itu lahir saat lolos QC. PO DITUTUP dan nota masih bersisa → sisanya DITAGIH TERPISAH
+    (cara `langsung`, tetap piutang CMT di Keuangan › Piutang) — `sisa_ke_piutang`.
+  * HARGA BAWAAN: harga di rencana aksesoris PO (`po_accessories.harga_jual_cmt_dasar`) → bila kosong, master
+    aksesoris (`rahaza_materials.harga_jual_cmt`, per satuan dasar). Tetap bisa diubah per kiriman.
+  * Cara `langsung` berlabel "Ditagih terpisah (piutang)": tidak memotong upah, CMT membayar sendiri.
 
-JURNAL (buku CV Dewi Aditya)
+DOKUMEN — piutang biasa, bukan modul kedua
+  Nota = satu dokumen `rahaza_ar_invoices` (`source_module='cmt_accessory'`, nomor `NAC-#####`, `entity` = CV
+  penerbit) sehingga langsung tampil di Keuangan › Piutang, umur piutang, dan "Bayar" (pembayaran tunai/transfer
+  memakai jalur piutang yang sudah ada; jurnal Dr Kas/Bank / Cr akun piutang nota). Lawan transaksi = vendor CMT.
+
+JURNAL (buku CV penerbit)
   * Terbit : Dr Piutang Vendor CMT (sub-ledger per vendor 1-1307-<kode>, profil `cmt_accessory_note.debit_ar`)
              Cr Penjualan Aksesoris ke CMT (`credit_other_income`, bawaan 4-9400, pendapatan lain-lain).
   * Potong tagihan jahit (cara `potong_tagihan`) — SAMA dengan "potong bon" denda (`core.denda_po`): tagihan CMT
-    vendor itu yang masih terbuka (PO kiriman ini dulu, lalu terlama), sisanya menunggu dan otomatis memotong tagihan
-    berikutnya yang lahir saat penerimaan lolos QC (`potong_tagihan_baru`). Tagihan CMT berkurang
-    (`potongan_nota_aksesoris`, `nota_aksesoris_dipotong`); jurnal per potongan:
-      - tagihan di buku DA (PO internal): Dr Hutang vendor CMT / Cr Piutang Vendor CMT;
-      - tagihan di buku CV Sukma (PO maklon): DA tidak berhutang ke CMT itu, jadi CV Sukma membayar sebagian
-        tagihannya kepada DA — SMU: Dr Hutang vendor CMT / Cr Hutang ke CV DA; DA: Dr Piutang CV Sukma /
-        Cr Piutang Vendor CMT (berlabel antar CV, dieliminasi di laporan gabungan; dilunasi lewat Transaksi antar CV).
-  * Dibayar langsung: Keuangan › Piutang › Bayar (jalur `/ar-invoices/{id}/payment` yang sudah ada).
+    PO nota itu (CV yang sama). Tagihan CMT berkurang (`potongan_nota_aksesoris`, `nota_aksesoris_dipotong`);
+    jurnal per potongan di buku penerbit: Dr Hutang vendor CMT / Cr Piutang Vendor CMT.
+  * Ditagih terpisah: Keuangan › Piutang › Bayar (jalur `/ar-invoices/{id}/payment` yang sudah ada).
   * Batal (belum dibayar/dipotong): jurnal terbit dibalik.
 """
 from __future__ import annotations
@@ -51,7 +57,7 @@ SOURCE = 'cmt_accessory'                 # rahaza_ar_invoices.source_module
 JE_MODULE = 'cmt_accessory_note'         # jurnal terbit (source_ref `nac:<id>`)
 JE_OFFSET = 'cmt_accessory_offset'       # jurnal potong tagihan (source_ref `nacpot:<id potongan>`)
 PROFILE = 'cmt_accessory_note'
-ISSUER = DA
+ISSUER = DA                              # penerbit bawaan (nota lama tanpa `entity`, nota tanpa PO)
 PREFIX = 'NAC-'
 NUMBER_KEY = 'rahaza_ar_invoices.nota_aksesoris_cmt'
 SUBLEDGER_TYPE = 'cmt_vendor_ar'         # routes.coa_auto: piutang per vendor CMT di bawah 1-1307
@@ -63,7 +69,7 @@ ACCOUNTS = (
     {'code': '4-9400', 'name': 'Penjualan Aksesoris ke CMT', 'type': 'OTHER_INCOME', 'parent_code': '4-0000',
      'normal_balance': 'CREDIT', 'flags': {}, 'cash_flow_group': None},
 )
-CARA_BAYAR = {'potong_tagihan': 'Potong tagihan jahit', 'langsung': 'Dibayar langsung'}
+CARA_BAYAR = {'potong_tagihan': 'Potong tagihan jahit', 'langsung': 'Ditagih terpisah (piutang)'}
 CARA_BAWAAN = 'potong_tagihan'
 OPEN = ('issued', 'partial_paid', 'overdue')
 STATUS_LABEL = {'issued': 'Belum dibayar', 'partial_paid': 'Sebagian', 'overdue': 'Belum dibayar', 'paid': 'Lunas',
@@ -112,7 +118,7 @@ def parse_input(raw) -> Optional[dict]:
         raise HTTPException(400, 'Isian nota aksesoris tidak dikenali.')
     cara = str(raw.get('cara_bayar') or CARA_BAWAAN).strip()
     if cara not in CARA_BAYAR:
-        raise HTTPException(400, 'Cara bayar nota aksesoris harus "Potong tagihan jahit" atau "Dibayar langsung".')
+        raise HTTPException(400, 'Cara bayar nota aksesoris harus "Potong tagihan jahit" atau "Ditagih terpisah (piutang)".')
     rows = raw.get('harga') or []
     if isinstance(rows, dict):
         rows = [{'key': k, 'harga': v} for k, v in rows.items()]
@@ -140,6 +146,39 @@ def harga_baris(row: dict, harga: dict) -> Optional[float]:
         if k and str(k) in (harga or {}):
             return harga[str(k)]
     return None
+
+
+def pasang_harga_bawaan(rows: list, bawaan: dict) -> list:
+    """Murni: tempel harga jual BAWAAN per satuan serah baris (`harga_bawaan` = harga dasar × isi satuan serah,
+    dihitung dari `qty_base / qty_handover`) dan asalnya (`harga_sumber`: 'PO' / 'master'). Baris tanpa harga
+    bawaan dibiarkan (tetap diketik)."""
+    for r in rows or []:
+        b = (bawaan or {}).get(r.get('material_id'))
+        if not b:
+            continue
+        q, qb = _f(r.get('qty_handover')), _f(r.get('qty_base'))
+        factor = (qb / q) if q > 0 and qb > 0 else 1.0
+        r['harga_bawaan'] = round(_f(b.get('dasar')) * factor, 2)
+        r['harga_sumber'] = b.get('sumber') or ''
+    return rows
+
+
+async def harga_bawaan_dasar(db, po_id: Optional[str], material_ids) -> dict:
+    """Harga jual bawaan ke CMT PER SATUAN DASAR (owner 14 Des 2026): rencana aksesoris PO (`po_accessories`) dulu,
+    lalu master aksesoris (`rahaza_materials.harga_jual_cmt`). → {material_id: {'dasar', 'sumber'}}."""
+    ids = sorted({str(m) for m in material_ids or [] if m})
+    if not ids:
+        return {}
+    out: dict = {}
+    async for m in db.rahaza_materials.find({'id': {'$in': ids}}, {'_id': 0, 'id': 1, 'harga_jual_cmt': 1}).limit(len(ids)):
+        if m.get('harga_jual_cmt') not in (None, ''):
+            out[m['id']] = {'dasar': round(_f(m['harga_jual_cmt']), 6), 'sumber': 'master'}
+    if po_id:
+        async for r in db.po_accessories.find({'po_id': po_id, 'accessory_id': {'$in': ids}},
+                                              {'_id': 0, 'accessory_id': 1, 'harga_jual_cmt_dasar': 1}).limit(2000):
+            if r.get('harga_jual_cmt_dasar') not in (None, ''):
+                out[r['accessory_id']] = {'dasar': round(_f(r['harga_jual_cmt_dasar']), 6), 'sumber': 'PO'}
+    return out
 
 
 def belum_berharga(rows: list, harga: dict) -> list:
@@ -227,18 +266,36 @@ async def berlaku(db, *, vendor_id: Optional[str], shipment: Optional[dict] = No
     return {'berlaku': True, 'alasan': '', 'vendor': v}
 
 
+async def penerbit(db, po_id: Optional[str]) -> str:
+    """CV penerbit nota (owner 14 Des 2026): CV pemilik PO — maklon → CV Sukma, internal / tanpa PO → DA.
+    Aturan yang sama dengan CV tagihan jahit (`entity_of_po_id`), jadi nota & tagihan yang dipotongnya satu buku."""
+    from core.entities import entity_of_po_id
+    return await entity_of_po_id(db, po_id) if po_id else ISSUER
+
+
+def cv_nota(doc: Optional[dict]) -> str:
+    """CV nota tersimpan (nota sebelum 14 Des tanpa `entity` = DA)."""
+    return (doc or {}).get('entity') or ISSUER
+
+
 async def ensure_accounts(db) -> None:
-    """1-1307 Piutang Vendor CMT & 4-9400 Penjualan Aksesoris ke CMT — dibuat bila belum ada (buku DA)."""
+    """1-1307 Piutang Vendor CMT & 4-9400 Penjualan Aksesoris ke CMT — dibuat bila belum ada; berlaku di kedua CV
+    (14 Des 2026: nota PO maklon terbit di buku CV Sukma)."""
     for a in ACCOUNTS:
-        acc = await db.rahaza_coa_accounts.find_one({'code': a['code']}, {'_id': 0, 'code': 1, 'active': 1})
+        acc = await db.rahaza_coa_accounts.find_one({'code': a['code']}, {'_id': 0, 'code': 1, 'active': 1, 'entities': 1})
         if acc:
+            upd = {}
             if acc.get('active') is False:
-                await db.rahaza_coa_accounts.update_one({'code': a['code']}, {'$set': {'active': True, 'updated_at': _now()}})
+                upd['active'] = True
+            if acc.get('entities') and set(acc['entities']) != {DA, SMU}:
+                upd['entities'] = [DA, SMU]
+            if upd:
+                await db.rahaza_coa_accounts.update_one({'code': a['code']}, {'$set': {**upd, 'updated_at': _now()}})
             continue
         parent = a['parent_code'] if await db.rahaza_coa_accounts.find_one({'code': a['parent_code']}, {'_id': 1}) else None
         await db.rahaza_coa_accounts.insert_one({
             'id': _uid(), 'code': a['code'], 'name': a['name'], 'type': a['type'], 'parent_code': parent,
-            'is_group': False, 'normal_balance': a['normal_balance'], 'active': True, 'entities': [DA],
+            'is_group': False, 'normal_balance': a['normal_balance'], 'active': True, 'entities': [DA, SMU],
             'flags': dict(a['flags']), 'cash_flow_group': a['cash_flow_group'],
             'created_at': _now(), 'updated_at': _now(), 'created_by': 'system', 'created_by_name': 'Nota aksesoris CMT'})
 
@@ -345,7 +402,7 @@ def ringkas(doc: Optional[dict]) -> Optional[dict]:
     if not doc:
         return None
     return {k: doc.get(k) for k in (
-        'id', 'invoice_number', 'issue_date', 'vendor_id', 'vendor_name', 'po_id', 'po_number', 'shipment_id',
+        'id', 'invoice_number', 'entity', 'issue_date', 'vendor_id', 'vendor_name', 'po_id', 'po_number', 'shipment_id',
         'shipment_number', 'permintaan_id', 'permintaan_nomor', 'items', 'total', 'paid_amount', 'balance',
         'jumlah_dipotong', 'potongan', 'status', 'cara_bayar', 'gl_je_number', 'potong_error', 'cancel_reason',
         'created_by_name')} | {
@@ -359,8 +416,8 @@ async def buat(db, *, lines: list, cara_bayar: str, user: dict, shipment: Option
                permintaan: Optional[dict] = None, tanggal: Optional[date] = None) -> Optional[dict]:
     """Terbitkan nota untuk SATU penyerahan — kiriman ke CMT (`shipment`) atau serah permintaan aksesoris vendor
     (`permintaan`); satu nota aktif per penyerahan. Total 0 (semua gratis) → None.
-    Jurnal: Dr Piutang Vendor CMT / Cr Penjualan Aksesoris ke CMT (buku DA). Cara potong → langsung memotong
-    tagihan CMT yang terbuka; sisanya menunggu tagihan berikutnya."""
+    Jurnal: Dr Piutang Vendor CMT / Cr Penjualan Aksesoris ke CMT di buku CV pemilik PO (`penerbit`). Cara potong →
+    memotong tagihan jahit PO ini yang terbuka; sisanya menunggu tagihan PO ini berikutnya."""
     from routes.rahaza_posting import _create_posted_je
     from utils.counters import gen_prefixed_number
     from utils.waktu import today_wib
@@ -384,6 +441,7 @@ async def buat(db, *, lines: list, cara_bayar: str, user: dict, shipment: Option
     ar_code, rev_code = await _accounts(db, vendor, user)
     po = await db.production_pos.find_one({'id': src['po_id']}, {'_id': 0, 'po_number': 1, 'business_type': 1}) \
         if src['po_id'] else None
+    cv = await penerbit(db, src['po_id'])
     d = tanggal or today_wib()
     nid = _uid()
     nomor = await gen_prefixed_number(db, COLL, 'invoice_number', PREFIX, 5, config_key=NUMBER_KEY)
@@ -391,13 +449,13 @@ async def buat(db, *, lines: list, cara_bayar: str, user: dict, shipment: Option
     ref_txt = f"{label.lower()} {src['nomor']}{' · PO ' + po_number if po_number else ''}"
     memo = f"Nota aksesoris {nomor} · {vendor.get('name', '')} · {ref_txt}"
     je = await _create_posted_je(
-        db, je_date=d, memo=memo, source_module=JE_MODULE, source_ref=f'nac:{nid}', user=user, entity=ISSUER,
+        db, je_date=d, memo=memo, source_module=JE_MODULE, source_ref=f'nac:{nid}', user=user, entity=cv,
         lines_raw=[{'account_code': ar_code, 'debit': total, 'credit': 0, 'description': memo},
                    {'account_code': rev_code, 'debit': 0, 'credit': total, 'description': memo}])
     if not je.get('ok'):
         raise HTTPException(400, f"Nota aksesoris tidak dibuat — jurnal gagal: {je.get('error')}")
     doc = {
-        'id': nid, 'invoice_number': nomor, 'entity': ISSUER, 'source_module': SOURCE, 'sumber': src['jenis'],
+        'id': nid, 'invoice_number': nomor, 'entity': cv, 'source_module': SOURCE, 'sumber': src['jenis'],
         'vendor_id': vendor['id'], 'vendor_name': vendor.get('name') or src['vendor_name'] or '',
         'customer_id': None, 'customer_name': vendor.get('name') or src['vendor_name'] or '',
         f_id: src['id'], f_no: src['nomor'],
@@ -421,7 +479,7 @@ async def buat(db, *, lines: list, cara_bayar: str, user: dict, shipment: Option
         'updated_at': _now()}})
     if cara_bayar == 'potong_tagihan':
         try:
-            doc = await potong(db, doc, user, po_first=src['po_id'] or None, saat='terbit')
+            doc = await potong(db, doc, user, saat='terbit')
         except Exception:  # noqa: BLE001 — nota tetap sah; potongan dicoba lagi saat tagihan berikutnya lahir
             logger.exception('potong tagihan nota %s gagal', nomor)
     try:
@@ -450,50 +508,33 @@ def baris_dari_serah(issued: list, harga: dict) -> list:
 
 # ══════════════════════════════ potong tagihan jahit ══════════════════════════════
 async def _jurnal_potong(db, doc: dict, bill: dict, ent: str, x: float, pot_id: str, user: dict) -> dict:
-    """Jurnal satu potongan. Tagihan di buku DA → satu jurnal; di buku CV Sukma → pasangan antar CV."""
+    """Jurnal satu potongan di buku CV nota (= CV tagihan): Dr Hutang vendor CMT / Cr Piutang Vendor CMT.
+    14 Des 2026: nota & tagihan selalu satu CV (nota PO maklon terbit di CV Sukma), tidak ada lagi pasangan antar CV."""
     from core import denda_po
-    from core import intercompany as ic
-    from routes.rahaza_posting import _create_posted_je, _void_je_by_source
+    from routes.rahaza_posting import _create_posted_je
     from utils.waktu import today_wib
-    d = today_wib()
+    cv = cv_nota(doc)
+    if ent != cv:
+        return {'ok': False, 'error': f"tagihan {bill.get('payment_code', '')} ada di buku CV lain"}
     vendor = await vendor_doc(db, doc.get('vendor_id'))
     ap = await denda_po._ap_account(db, vendor or {'id': doc.get('vendor_id'), 'name': doc.get('vendor_name', '')}, user)
     if not ap:
         return {'ok': False, 'error': 'akun hutang vendor CMT belum ada'}
-    ref = f'nacpot:{pot_id}'
     memo = (f"Potong tagihan {bill.get('payment_code', '')} dengan nota aksesoris {doc['invoice_number']} · "
             f"{doc.get('vendor_name', '')}")
-    if ent == DA:
-        r = await _create_posted_je(db, je_date=d, memo=memo, source_module=JE_OFFSET, source_ref=ref, user=user,
-                                    entity=DA, lines_raw=[
-                                        {'account_code': ap, 'debit': x, 'credit': 0, 'description': memo},
-                                        {'account_code': doc['gl_ar_account_code'], 'debit': 0, 'credit': x,
-                                         'description': memo}])
-        return {'ok': bool(r.get('ok')), 'error': r.get('error'), 'je_numbers': [r.get('je_number')]}
-    accs = await ic.ic_accounts(db, user)
-    miss = ic.missing_accounts_message(accs, [(DA, 'ar'), (SMU, 'ap')])
-    if miss:
-        return {'ok': False, 'error': miss}
-    for e in (DA, SMU):
-        err = await ic.precheck_period(db, d, e)
-        if err:
-            return {'ok': False, 'error': err}
-    memo_ic = f"{memo} · {ic.IC_LABEL}"
-    r1 = await _create_posted_je(db, je_date=d, memo=memo_ic, source_module=JE_OFFSET, source_ref=ref, user=user,
-                                 entity=SMU, labels=ic.ic_labels(DA, KIND_OFFSET, pot_id), lines_raw=[
-                                     {'account_code': ap, 'debit': x, 'credit': 0, 'description': memo_ic},
-                                     {'account_code': accs[SMU]['ap'], 'debit': 0, 'credit': x, 'description': memo_ic}])
-    if not r1.get('ok'):
-        return {'ok': False, 'error': f"jurnal CV Sukma: {r1.get('error')}"}
-    r2 = await _create_posted_je(db, je_date=d, memo=memo_ic, source_module=JE_OFFSET, source_ref=ref, user=user,
-                                 entity=DA, labels=ic.ic_labels(SMU, KIND_OFFSET, pot_id), lines_raw=[
-                                     {'account_code': accs[DA]['ar'], 'debit': x, 'credit': 0, 'description': memo_ic},
-                                     {'account_code': doc['gl_ar_account_code'], 'debit': 0, 'credit': x,
-                                      'description': memo_ic}])
-    if not r2.get('ok'):
-        await _void_je_by_source(db, JE_OFFSET, ref, user, 'pasangan antar CV gagal', entity=SMU)
-        return {'ok': False, 'error': f"jurnal CV Dewi Aditya: {r2.get('error')}"}
-    return {'ok': True, 'je_numbers': [r1.get('je_number'), r2.get('je_number')], 'antar_cv': True}
+    r = await _create_posted_je(db, je_date=today_wib(), memo=memo, source_module=JE_OFFSET, source_ref=f'nacpot:{pot_id}',
+                                user=user, entity=cv, lines_raw=[
+                                    {'account_code': ap, 'debit': x, 'credit': 0, 'description': memo},
+                                    {'account_code': doc['gl_ar_account_code'], 'debit': 0, 'credit': x,
+                                     'description': memo}])
+    return {'ok': bool(r.get('ok')), 'error': r.get('error'), 'je_numbers': [r.get('je_number')]}
+
+
+def tagihan_untuk_nota(doc: dict, tagihan: list) -> list:
+    """Murni: tagihan yang BOLEH dipotong nota ini — PO nota itu saja (owner 14 Des 2026); nota tanpa PO: semua
+    tagihan vendor (CV sama sudah disaring pemanggil). Urutan terlama tetap."""
+    po = doc.get('po_id') or ''
+    return [t for t in tagihan if not po or (t.get('po_id') or '') == po]
 
 
 async def _catat_bayar(db, nid: str, x: float, entry: dict) -> dict:
@@ -514,9 +555,8 @@ async def _catat_bayar(db, nid: str, x: float, entry: dict) -> dict:
     raise RuntimeError('nota berubah bersamaan — potongan dicatat ulang nanti')
 
 
-async def potong(db, doc: dict, user: dict, *, po_first: Optional[str] = None, hanya: Optional[list] = None,
-                 saat: str = 'terbit') -> dict:
-    """Sisa nota memotong tagihan CMT vendor itu yang terbuka (PO kiriman dulu, lalu terlama; DA & CV Sukma).
+async def potong(db, doc: dict, user: dict, *, hanya: Optional[list] = None, saat: str = 'terbit') -> dict:
+    """Sisa nota memotong tagihan jahit PO nota itu yang terbuka (CV nota, terlama dulu; `tagihan_untuk_nota`).
     Alokasi & pengurangan tagihan memakai mesin denda (`core.denda_po`) — satu cara "potong bon"."""
     from core import denda_po
     from routes.dewi_maklon_finance import cmt_bill_entity
@@ -526,7 +566,8 @@ async def potong(db, doc: dict, user: dict, *, po_first: Optional[str] = None, h
     sisa = _rp0(_f(doc.get('total')) - _f(doc.get('credited_amount')) - _f(doc.get('paid_amount')))
     if sisa <= _EPS:
         return doc
-    tagihan = hanya if hanya is not None else await denda_po._tagihan_terbuka(db, doc['vendor_id'], None, po_first)
+    tagihan = tagihan_untuk_nota(doc, hanya if hanya is not None else
+                                 await denda_po._tagihan_terbuka(db, doc['vendor_id'], cv_nota(doc), doc.get('po_id')))
     by_id = {t['id']: t for t in tagihan}
     for bid, x in denda_po.alokasi(sisa, tagihan):
         x = _rp0(x)
@@ -557,7 +598,7 @@ async def potong(db, doc: dict, user: dict, *, po_first: Optional[str] = None, h
 
 
 async def potong_sekarang(db, nid: str, user: dict) -> dict:
-    """Tombol "Potong dari tagihan jahit" (nota dibayar langsung yang ternyata dipotong, atau coba ulang)."""
+    """Tombol "Potong dari tagihan jahit" (nota ditagih terpisah yang ternyata dipotong, atau coba ulang)."""
     doc = await db[COLL].find_one({'id': nid, 'source_module': SOURCE}, {'_id': 0})
     if not doc:
         raise HTTPException(404, 'Nota aksesoris tidak ditemukan.')
@@ -566,20 +607,26 @@ async def potong_sekarang(db, nid: str, user: dict) -> dict:
     if doc.get('cara_bayar') != 'potong_tagihan':
         await db[COLL].update_one({'id': nid}, {'$set': {'cara_bayar': 'potong_tagihan', 'updated_at': _now()}})
         doc['cara_bayar'] = 'potong_tagihan'
-    return await potong(db, doc, user, po_first=doc.get('po_id'), saat='manual')
+    return await potong(db, doc, user, saat='manual')
 
 
 async def potong_tagihan_baru(db, bill_id: str, user: dict) -> list:
-    """Tagihan CMT baru lahir (lolos QC) → nota "potong tagihan" vendor itu yang masih bersisa memotongnya (terlama
-    dulu, sesudah denda). Tidak pernah menggagalkan pematangan tagihan (pemanggil membungkus try)."""
+    """Tagihan CMT baru lahir (lolos QC) → nota "potong tagihan" PO itu (CV sama; nota tanpa PO: vendor itu) yang
+    masih bersisa memotongnya (terlama dulu, sesudah denda). Tidak pernah menggagalkan pematangan tagihan
+    (pemanggil membungkus try)."""
     from core import denda_po
     from core.maklon_ledger import cmt_bill_payable
+    from routes.dewi_maklon_finance import cmt_bill_entity
     bill = await db.dewi_cmt_payments.find_one({'id': bill_id}, {'_id': 0})
     if not bill or not bill.get('vendor_id') or bill.get('status') in denda_po.BILL_CLOSED:
         return []
+    ent = await cmt_bill_entity(db, bill)
+    q = {'source_module': SOURCE, 'vendor_id': bill['vendor_id'], 'cara_bayar': 'potong_tagihan',
+         'status': {'$in': list(OPEN)}, 'po_id': {'$in': [bill.get('po_id') or '', '', None]}}
     hasil = []
-    async for n in db[COLL].find({'source_module': SOURCE, 'vendor_id': bill['vendor_id'], 'cara_bayar': 'potong_tagihan',
-                                  'status': {'$in': list(OPEN)}}, {'_id': 0}).sort('created_at', 1).limit(100):
+    async for n in db[COLL].find(q, {'_id': 0}).sort('created_at', 1).limit(100):
+        if cv_nota(n) != ent:
+            continue
         bill = await db.dewi_cmt_payments.find_one({'id': bill_id}, {'_id': 0})
         bisa = cmt_bill_payable(bill)
         if bisa <= _EPS:
@@ -588,6 +635,37 @@ async def potong_tagihan_baru(db, bill_id: str, user: dict) -> list:
         n2 = await potong(db, n, user, hanya=[{**bill, 'bisa': bisa}], saat='tagihan_baru')
         if _f(n2.get('paid_amount')) > before:
             hasil.append({'nomor': n2['invoice_number'], 'dipotong': _rp0(_f(n2.get('paid_amount')) - before)})
+    return hasil
+
+
+async def sisa_ke_piutang(db, po_id: str, user: dict) -> list:
+    """PO DITUTUP (owner 14 Des 2026): nota "potong tagihan" PO itu dicoba dipotong sekali lagi dari tagihannya yang
+    masih terbuka; sisa yang tidak lagi punya tagihan untuk dipotong → DITAGIH TERPISAH (cara `langsung`). Nota
+    tetap piutang CMT yang sama (tanpa jurnal baru) dan tampil di Keuangan › Piutang untuk dibayar CMT."""
+    if not po_id:
+        return []
+    hasil = []
+    async for n in db[COLL].find({'source_module': SOURCE, 'po_id': po_id, 'cara_bayar': 'potong_tagihan',
+                                  'status': {'$in': list(OPEN)}}, {'_id': 0}).sort('created_at', 1).limit(200):
+        try:
+            n = await potong(db, n, user, saat='tutup_po')
+        except Exception:  # noqa: BLE001 — sisa tetap dialihkan; potongan gagal tercatat di nota
+            logger.exception('potong nota %s saat tutup PO gagal', n.get('invoice_number'))
+        sisa = _rp0(_f(n.get('total')) - _f(n.get('credited_amount')) - _f(n.get('paid_amount')))
+        if n.get('status') not in OPEN or sisa <= _EPS:
+            continue
+        catatan = f"PO ditutup — sisa {fmt_rp(sisa)} ditagih terpisah ke CMT."
+        await db[COLL].update_one({'id': n['id'], 'cara_bayar': 'potong_tagihan'}, {'$set': {
+            'cara_bayar': 'langsung', 'dialihkan_ke_piutang': {'at': _now(), 'by': user.get('name', ''), 'sisa': sisa},
+            'notes': f"{n.get('notes') or ''} {catatan}".strip(), 'updated_at': _now()}})
+        hasil.append({'nomor': n.get('invoice_number'), 'sisa': sisa})
+    if hasil:
+        try:
+            from auth import log_activity
+            await log_activity(user.get('id', ''), user.get('name', ''), 'nota_aksesoris_cmt.ke_piutang', 'Production PO',
+                               '; '.join(f"{h['nomor']} {fmt_rp(h['sisa'])}" for h in hasil) + ' ditagih terpisah (PO ditutup)')
+        except Exception:  # noqa: BLE001
+            logger.exception('jejak aktivitas nota ke piutang gagal')
     return hasil
 
 
@@ -604,7 +682,7 @@ async def batal(db, nid: str, user: dict, alasan: str = '') -> dict:
     alasan = str(alasan or '').strip()
     if len(alasan) < 3:
         raise HTTPException(400, 'Isi alasan pembatalan (mis. harga salah ketik).')
-    res = await _void_je_by_source(db, JE_MODULE, f'nac:{nid}', user, f'Nota aksesoris dibatalkan: {alasan}', entity=ISSUER)
+    res = await _void_je_by_source(db, JE_MODULE, f'nac:{nid}', user, f'Nota aksesoris dibatalkan: {alasan}', entity=cv_nota(doc))
     if not res.get('ok'):
         raise HTTPException(400, f"Jurnal nota tidak bisa dibalik: {res.get('error') or res.get('reason')}")
     upd = {'status': 'cancelled', 'balance': 0.0, 'amount_due': 0.0, 'cancel_reason': alasan, 'cancelled_at': _now(),
@@ -663,7 +741,7 @@ def build_pdf(doc: dict, *, vendor: dict, profile: dict, template: dict, printed
               Paragraph(f"<i>Terbilang: {terbilang(round(_f(doc.get('total')))).capitalize()} rupiah</i>", body)]
     dipotong, langsung = _f(doc.get('jumlah_dipotong')), _f(doc.get('paid_amount')) - _f(doc.get('jumlah_dipotong'))
     bayar = [f"dipotong dari tagihan jahit {fmt_rp(dipotong)}" if dipotong > 0 else '',
-             f"dibayar langsung {fmt_rp(langsung)}" if langsung > 0 else '', f"sisa {fmt_rp(doc.get('balance'))}"]
+             f"dibayar terpisah {fmt_rp(langsung)}" if langsung > 0 else '', f"sisa {fmt_rp(doc.get('balance'))}"]
     kalimat = ' · '.join(b for b in bayar if b)
     elems.append(Paragraph(kalimat[:1].upper() + kalimat[1:] + '.', body))
     for p in doc.get('potongan') or []:
@@ -682,7 +760,7 @@ def build_pdf(doc: dict, *, vendor: dict, profile: dict, template: dict, printed
 
 # ══════════════════════════════ rekap per CMT per periode ══════════════════════════════
 # Owner 11 Nov: selain nota per penyerahan, ada satu lembar REKAP gabungan per CMT per periode (daftar nota,
-# yang sudah dipotong dari tagihan jahit / dibayar langsung, dan sisanya). Hanya membaca — tidak menulis apa pun.
+# yang sudah dipotong dari tagihan jahit / dibayar terpisah, dan sisanya). Hanya membaca — tidak menulis apa pun.
 def jumlah_rekap(rows: list) -> dict:
     """Total kolom rekap (murni). `rows` = bentuk `ringkas`."""
     t = {'total': 0.0, 'dipotong': 0.0, 'dibayar_langsung': 0.0, 'sisa': 0.0}
@@ -746,7 +824,8 @@ def build_rekap_pdf(data: dict, *, profile: dict, template: dict, printed_by: st
                            ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f8fafc'))]))
     elems += [t, Spacer(1, 3 * mm),
               Paragraph(f"Sisa seluruh nota yang belum lunas (semua periode): <b>{fmt_rp(data.get('sisa_semua'))}</b>.", body),
-              Paragraph('Sisa nota "potong tagihan jahit" otomatis memotong tagihan jahit berikutnya.', body),
+              Paragraph('Sisa nota "potong tagihan jahit" otomatis memotong tagihan jahit PO itu berikutnya; bila PO '
+                        'ditutup, sisanya ditagih terpisah.', body),
               Spacer(1, 4 * mm)]
     elems.extend(signature_flowables(template.get('signatures'), {
         'customer_name': v.get('name') or '', 'invoice_number': '', 'note_number': '', 'printed_by': printed_by,

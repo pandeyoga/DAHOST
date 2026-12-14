@@ -508,6 +508,18 @@ async def compute(db, *, po_id: str, lines: list | None = None, accessory_input:
     }
 
 
+def harga_jual_bawaan(src: Optional[dict], mat: Optional[dict]) -> dict:
+    """Murni: harga jual aksesoris ke CMT per SATUAN DASAR untuk isian nota (owner 14 Des 2026) — harga di rencana
+    aksesoris PO (`harga_jual_cmt_dasar`) dulu, lalu master aksesoris (`harga_jual_cmt`). Tanpa harga → None."""
+    po = (src or {}).get("harga_jual_cmt_dasar")
+    if po not in (None, ""):
+        return {"harga_jual_dasar": round(_f(po), 6), "harga_jual_sumber": "PO"}
+    master = (mat or {}).get("harga_jual_cmt")
+    if master not in (None, ""):
+        return {"harga_jual_dasar": round(_f(master), 6), "harga_jual_sumber": "master"}
+    return {"harga_jual_dasar": None, "harga_jual_sumber": ""}
+
+
 def _acc_row(mat, src: dict, *, key, factor, uom, label, est_now, plan, before, remaining, default, inp, source) -> dict:
     m = mat or {}
     factor = _f(factor) or 1.0
@@ -536,6 +548,8 @@ def _acc_row(mat, src: dict, *, key, factor, uom, label, est_now, plan, before, 
         "source": source or ss.SOURCE_BOM, "kind": KIND_AKSESORIS, "_material": m,
         # owner 11 Nov 2026: harga jual ke CMT yang diisi di PO → isian nota terisi otomatis (tetap bisa diubah)
         "harga_jual_po": ss.harga_untuk(src, factor),
+        # owner 14 Des 2026: harga bawaan PER SATUAN DASAR — rencana PO dulu, lalu master aksesoris
+        **harga_jual_bawaan(src, m),
         "options": ss.handover_unit(mat)["options"] if mat else [],
     }
 

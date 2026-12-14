@@ -63,6 +63,18 @@ def entitas_tagihan(b: dict, business_type: str | None) -> str:
     return SMU if business_type == 'maklon' else DA
 
 
+def potongan_tagihan(b: dict) -> dict:
+    """Murni: komponen pengurang tagihan CMT (owner 14 Des 2026: "detail tetap ada informasi komponen pengurang").
+    Nilai tagihan (`_bill_amount`) SUDAH bersih setelah potong bon; upah kotor = bersih + potongan nota aksesoris
+    + denda. Nomor nota/denda dari jejak potongan di tagihan."""
+    nota = _r2(b.get('nota_aksesoris_dipotong'))
+    denda = _r2(b.get('denda_dipotong'))
+    def nomor(jejak):
+        return sorted({str(x.get('nomor')) for x in jejak or [] if x.get('nomor')})
+    return {'upah': _r2(ml._bill_amount(b) + nota + denda), 'potong_nota': nota, 'denda': denda,
+            'nota_nomor': nomor(b.get('potongan_nota_aksesoris')), 'denda_nomor': nomor(b.get('potongan_denda'))}
+
+
 def baris_tagihan(b: dict, vendor_id: str, entity: str) -> dict:
     """Murni: satu tagihan CMT untuk posisi & formulir bayar gabungan."""
     nilai = _r2(ml._bill_amount(b))
@@ -73,7 +85,8 @@ def baris_tagihan(b: dict, vendor_id: str, entity: str) -> dict:
             'antar_cv': bool(b.get('intercompany')), 'nilai': nilai, 'dibayar': dibayar,
             'ditahan': ml.cmt_bill_blocked(b), 'boleh_dibayar': ml.cmt_bill_payable(b),
             'sisa': _r2(max(0.0, nilai - dibayar)), 'pcs': int(_f(b.get('total_pcs'))),
-            'status': str(b.get('status') or '').lower(), 'terjurnal': bool(b.get('gl_je_id'))}
+            'status': str(b.get('status') or '').lower(), 'terjurnal': bool(b.get('gl_je_id')),
+            **potongan_tagihan(b)}
 
 
 def susun_posisi(jadwal: list, tagihan: list, pos: dict, master: dict) -> list:
@@ -109,6 +122,9 @@ def susun_posisi(jadwal: list, tagihan: list, pos: dict, master: dict) -> list:
     for key, r in rows.items():
         tl = per_baris.get(key) or []
         r['setor_qc'] = _r2(sum(t['nilai'] for t in tl))
+        r['upah_qc'] = _r2(sum(t.get('upah', t['nilai']) for t in tl))        # sebelum potong bon
+        r['potong_nota'] = _r2(sum(_f(t.get('potong_nota')) for t in tl))
+        r['denda'] = _r2(sum(_f(t.get('denda')) for t in tl))
         r['pcs_setor'] = sum(t['pcs'] for t in tl)
         r['dibayar'] = _r2(sum(t['dibayar'] for t in tl))
         r['ditahan'] = _r2(sum(t['ditahan'] for t in tl))
@@ -230,6 +246,32 @@ async def bayar_manual_cmt(db) -> dict:
     return {'per_vendor': per_vendor, 'total': _r2(sum(v['jumlah'] for v in per_vendor.values()))}
 
 
+async def nota_menunggu(db, vendor_id: str | None = None) -> list:
+    """Nota aksesoris "potong tagihan jahit" yang masih bersisa (menunggu tagihan PO-nya lolos QC)."""
+    from core import nota_aksesoris_cmt as nac
+    q: dict = {'source_module': nac.SOURCE, 'cara_bayar': 'potong_tagihan', 'status': {'$in': list(nac.OPEN)}}
+    if vendor_id:
+        q['vendor_id'] = vendor_id
+    return [n async for n in db[nac.COLL].find(q, {'_id': 0, 'invoice_number': 1, 'po_id': 1, 'vendor_id': 1,
+                                                      'balance': 1}).limit(2000)]
+
+
+def pasang_nota_menunggu(vendors: list, nota: list) -> None:
+    """Murni: tempel sisa nota aksesoris yang menunggu dipotong ke baris (PO, CMT)-nya: `nota_menunggu` (Rp) dan
+    `nota_menunggu_nomor`."""
+    per: dict = {}
+    for n in nota or []:
+        k = (n.get('po_id') or '', n.get('vendor_id') or '')
+        x = per.setdefault(k, {'jumlah': 0.0, 'nomor': []})
+        x['jumlah'] += _f(n.get('balance'))
+        x['nomor'].append(n.get('invoice_number') or '')
+    for v in vendors or []:
+        for r in v.get('pos') or []:
+            x = per.get((r.get('po_id') or '', r.get('vendor_id') or ''))
+            r['nota_menunggu'] = _r2(x['jumlah']) if x else 0.0
+            r['nota_menunggu_nomor'] = sorted(n for n in x['nomor'] if n) if x else []
+
+
 async def posisi_cmt(db, *, entity: str | None = None, vendor_id: str | None = None) -> dict:
     """Posisi hutang per CMT dan per PO (baca saja). `entity` DA/SMU menyaring buku; None/ALL = kedua CV."""
     from core import cmt_vendor_master
@@ -261,6 +303,7 @@ async def posisi_cmt(db, *, entity: str | None = None, vendor_id: str | None = N
     master = {v['id']: v.get('name') or '' async for v in db.vendor_partners.find(
         {'id': {'$in': vids}}, {'_id': 0, 'id': 1, 'name': 1})} if vids else {}
     vendors = susun_posisi(jadwal, tagihan, pos, master)
+    pasang_nota_menunggu(vendors, await nota_menunggu(db, vid))
     tot = {k: _r2(sum(v[k] for v in vendors)) for k in
            ('komitmen', 'setor_qc', 'dibayar', 'ditahan', 'boleh_dibayar', 'belum_setor', 'sisa')}
     return {'vendors': vendors, 'totals': tot, 'entity': entity or ALL}

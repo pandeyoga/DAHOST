@@ -6,7 +6,7 @@
  *   2. AKSESORIS — perkiraan BOM tampil sebagai acuan; user mengisi jumlah FINAL dalam satuan serah.
  * Pratinjau = `POST /kirim-cmt/preview` — hitungan yang SAMA dengan yang dipakai saat menyimpan.
  *   3. NOTA AKSESORIS (owner 10–11 Nov 2026) — aksesoris yang diserahkan DIBELI CMT luar: harga jual per satuan serah
- *      diketik di sini (0 = gratis), cara bayar potong tagihan jahit / dibayar langsung (`NotaAksesorisIsian`).
+ *      terisi dari PO / master aksesoris (0 = gratis), cara bayar potong tagihan jahit / ditagih terpisah (`NotaAksesorisIsian`).
  */
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, Truck } from 'lucide-react';
@@ -88,13 +88,11 @@ export default function KirimanForm({ businessType, onClose, onSaved, onNavigate
   const overRemaining = poItems.filter((i) => typeof i.remaining_qty_to_vendor === 'number' && Number(qty[i.id]) > i.remaining_qty_to_vendor);
   const noRate = po && !po.vendor_id ? lines.filter((l) => !(Number((poItems.find((i) => i.id === l.po_item_id) || {}).cmt_price_snapshot) > 0)) : [];
   const accRows = (calc?.aksesoris || []).filter((a) => a.qty_base > 0 || a.default_handover > 0 || a.estimate_base > 0 || accVals[a.key]);
-  // Nota aksesoris: hanya CMT luar (tim jahit CV sendiri tidak membeli aksesoris); harga wajib diketik (0 = gratis).
+  // Nota aksesoris: hanya CMT luar (tim jahit CV sendiri tidak membeli aksesoris); harga wajib ada (0 = gratis).
+  // 14 Des 2026: harga terisi dari rencana PO, bila kosong dari master aksesoris (baris `harga_bawaan`); ketikan menang.
   const notaInfo = calc?.nota_aksesoris || null;
   const notaRows = notaInfo?.berlaku ? barisDariHitungan(calc?.aksesoris, accVals) : [];
-  // Owner 11 Nov 2026: harga jual yang sudah diisi di PO mengisi nota otomatis; ketikan di sini menang.
-  const hargaDariPo = useMemo(() => Object.fromEntries((calc?.aksesoris || [])
-    .filter((a) => a.harga_jual_po !== null && a.harga_jual_po !== undefined).map((a) => [a.key, String(a.harga_jual_po)])), [calc]);
-  const hargaNota = useMemo(() => ({ ...hargaDariPo, ...notaHarga }), [hargaDariPo, notaHarga]);
+  const hargaNota = notaHarga;
   const notaErr = notaRows.length ? notaGalat(notaRows, hargaNota) : '';
   const canSave = form.vendor_id && form.po_id && lines.length && calc && !calc.blocking && !loading && !saving
     && !overRemaining.length && !noRate.length && !notaErr;
@@ -252,7 +250,6 @@ export default function KirimanForm({ businessType, onClose, onSaved, onNavigate
           </div>
           {notaRows.length > 0 && (
             <NotaAksesorisIsian rows={notaRows} harga={hargaNota} caraBayar={notaCara} onCaraBayar={setNotaCara}
-              dariPo={Object.fromEntries(Object.keys(hargaDariPo).filter((k) => notaHarga[k] === undefined).map((k) => [k, true]))}
               vendorName={(vendors.find((v) => v.id === form.vendor_id) || {}).garment_name}
               onHarga={(key, v) => setNotaHarga((h) => ({ ...h, [key]: v }))} testId="kirim-nota" />
           )}

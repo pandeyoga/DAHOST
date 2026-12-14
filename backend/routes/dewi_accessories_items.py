@@ -38,6 +38,20 @@ HPP_EDIT_BLOCKED_MSG = (
 )
 
 
+def harga_jual_cmt(raw):
+    """Harga jual aksesoris ke CMT per satuan dasar (master, owner 14 Des 2026). Kosong → None (belum ada harga;
+    nota diketik). Murni; 400 bila bukan angka atau minus."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Harga jual ke CMT harus berupa angka.")
+    if v < 0:
+        raise HTTPException(400, "Harga jual ke CMT tidak boleh minus (isi 0 bila gratis).")
+    return round(v, 2)
+
+
 def _normalize_unit(unit: str) -> str:
     if not unit:
         return "pcs"
@@ -152,6 +166,8 @@ def _material_to_acc_item(mat: dict, stock_qty: float = 0.0, cats: dict | None =
         "notes": mat.get("notes", "") or "",
         "min_stock": mat.get("min_stock", 0),
         "max_stock": mat.get("max_stock", 0),
+        # 14 Des 2026 (owner): harga jual ke CMT per satuan dasar — bawaan isian nota aksesoris (None = belum diisi)
+        "harga_jual_cmt": mat.get("harga_jual_cmt"),
         "stock_qty": stock_qty,
         # REGRESI FIX: status stok hilang saat refactor (FE menampilkan semua "Habis")
         "stock_status": ("out" if stock_qty <= 0
@@ -253,6 +269,7 @@ async def create_item(request: Request):
         "min_stock": float(body.get("min_stock") or 0),
         # FASE G+: harga satuan wajib agar selisih opname bisa dinilai & posting ke keuangan
         "unit_cost": float(body.get("unit_cost") or body.get("hpp") or 0),
+        "harga_jual_cmt": harga_jual_cmt(body.get("harga_jual_cmt")),
         "supplier": "", "supplier_id": None, "supplier_code": None,
         **sup_patch,
         "notes": body.get("notes", ""),
@@ -299,6 +316,8 @@ async def update_item(item_id: str, request: Request):
             upd["min_stock"] = float(body["min_stock"] or 0)
         except Exception:
             upd["min_stock"] = 0.0
+    if "harga_jual_cmt" in body:
+        upd["harga_jual_cmt"] = harga_jual_cmt(body.get("harga_jual_cmt"))
     # 2026-11-06 (Tahap 1, aturan owner K12): HPP TIDAK diubah lewat "Ubah aksesoris". Dulu
     # field ini menimpa `unit_cost` langsung — tanpa jurnal, tanpa riwayat — sehingga nilai stok
     # berbeda dari buku besar. Koreksi HPP hanya lewat Valuasi HPP → Set HPP (revaluasi berjurnal

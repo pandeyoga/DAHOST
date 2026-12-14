@@ -128,6 +128,9 @@ async def _nota_kiriman_info(db, ship: dict, lines: dict) -> dict:
     doc = await nac.nota_kiriman(db, ship["id"])
     b = await nac.berlaku(db, vendor_id=ship.get("vendor_id"), shipment=ship)
     baris = nac.baris_kiriman(lines.get("aksesoris") or [])
+    if b["berlaku"] and not doc and baris:   # 14 Des 2026: harga bawaan dari rencana PO → master aksesoris
+        nac.pasang_harga_bawaan(baris, await nac.harga_bawaan_dasar(db, ship.get("po_id"),
+                                                                    [r.get("material_id") for r in baris]))
     return {"nota": nac.ringkas(doc), "berlaku": b["berlaku"], "alasan": b["alasan"],
             "status_kiriman": ship.get("nota_aksesoris_status") or "",
             "bisa_dibuat": bool(b["berlaku"] and not doc and baris), "baris": baris,
@@ -207,7 +210,7 @@ async def _rekap_vendor(request: Request, user: dict, db, vendor_id: str) -> str
 
 @router.get("/kirim-cmt/nota-aksesoris-rekap")
 async def kirim_nota_rekap(request: Request, vendor_id: str = "", dari: str = "", sampai: str = ""):
-    """Rekap gabungan nota satu CMT per periode (owner 11 Nov): daftar nota, dipotong, dibayar langsung, sisa."""
+    """Rekap gabungan nota satu CMT per periode (owner 11 Nov): daftar nota, dipotong, ditagih terpisah, sisa."""
     from core import nota_aksesoris_cmt as nac
     user = await require_auth(request)
     deny_klien(user)
@@ -227,7 +230,9 @@ async def kirim_nota_rekap_pdf(request: Request, vendor_id: str = "", dari: str 
     db = get_db()
     vid = await _rekap_vendor(request, user, db, vendor_id)
     data = await nac.rekap(db, vendor_id=vid, dari=dari or None, sampai=sampai or None)
-    profile = await pdf_template.company_profile(db, nac.ISSUER)
+    # 14 Des 2026: nota PO maklon terbit atas nama CV Sukma — kop rekap = CV penerbit bila semua nota satu CV
+    cvs = {r.get("entity") or nac.ISSUER for r in data.get("rows") or []}
+    profile = await pdf_template.company_profile(db, cvs.pop() if len(cvs) == 1 else nac.ISSUER)
     template = await pdf_template.resolve(db, "sales-note")
     pdf = nac.build_rekap_pdf(data, profile=profile, template=template, printed_by=user.get("name") or "")
     name = f"Rekap-Nota-Aksesoris_{(data['vendor'].get('code') or 'CMT')}_{data['dari'] or 'awal'}_{data['sampai'] or 'kini'}.pdf"
@@ -245,7 +250,7 @@ async def kirim_nota_pdf(nid: str, request: Request):
     db = get_db()
     doc = await _nota_or_404(db, nid, request, user)
     vendor = await nac.vendor_doc(db, doc.get("vendor_id")) or {"name": doc.get("vendor_name")}
-    profile = await pdf_template.company_profile(db, nac.ISSUER)
+    profile = await pdf_template.company_profile(db, nac.cv_nota(doc))   # kop = CV penerbit (14 Des 2026)
     template = await pdf_template.resolve(db, "sales-note")
     pdf = nac.build_pdf(doc, vendor=vendor, profile=profile, template=template, printed_by=user.get("name") or "")
     return Response(content=pdf, media_type="application/pdf",

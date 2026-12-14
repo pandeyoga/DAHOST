@@ -175,8 +175,10 @@ export default function AccessoryRequestInbox({ token, moduleId }) {
   const notaRows = (m) => (m?.nota?.berlaku ? (m.items || []).map((it, idx) => {
     const mid = it.material_id || m.links?.[idx] || '';
     const mat = accItems.find((a) => a.id === mid) || {};
+    const hj = mat.harga_jual_cmt;   // 14 Des 2026: harga bawaan dari master aksesoris (per satuan dasar)
     return { key: mid, material_id: mid, name: it.material_name || mat.name || it.material_code || '', code: it.material_code || mat.code || '',
-      qty_handover: Number(it.qty) || 0, handover_label: it.unit || mat.unit || '', hpp_satuan: Number(mat.unit_cost) || 0 };
+      qty_handover: Number(it.qty) || 0, handover_label: it.unit || mat.unit || '', hpp_satuan: Number(mat.unit_cost) || 0,
+      ...(hj === undefined || hj === null ? {} : { harga_bawaan: Number(hj), harga_sumber: 'master' }) };
   }).filter((r) => r.key && r.qty_handover > 0) : []);
 
   const handleDeliver = async () => {
