@@ -267,6 +267,8 @@ class CreateMasterIn(BaseModel):
     retail_price: float = 0
     hpp: float = 0
     apply: bool = Field(default=False, description='False = pratinjau rencana, tidak menulis')
+    paksa_baru: bool = Field(default=False, description='Tetap buat model baru walau nama model lama '
+                             'tertulis di judul (19 Des 2026: bawaan ditolak supaya tidak kembar)')
 
 
 @router.post('/create-master')
@@ -288,7 +290,7 @@ async def create_master(body: CreateMasterIn, user: dict = Depends(require_auth)
         account_id=body.account_id, model_id=body.model_id, model_name=body.model_name,
         category_text=body.category_text, color_name=body.color_name,
         size_code=body.size_code, retail_price=body.retail_price, hpp=body.hpp,
-        user=user, dry_run=not body.apply)
+        user=user, dry_run=not body.apply, paksa_baru=body.paksa_baru)
     if not res.get('ok'):
         raise HTTPException(res.get('status', 400), res.get('message', 'Gagal membuat master.'))
     if body.apply:

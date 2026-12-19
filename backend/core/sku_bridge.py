@@ -386,6 +386,120 @@ def cocok_kode_model(pool: dict, seller_sku, variation='', product_name='') -> d
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# MODEL DARI NAMA PRODUK — owner 19 Des 2026 ("Ya, perbaiki")
+# ══════════════════════════════════════════════════════════════════════════════
+# Data VPS 19 Des: 126 dari 161 SKU yang diberi usulan "Buat master" ternyata modelnya SUDAH ada
+# (Mave DA-4301/4302, Cilla, Rasha, Snowi, Aisar, …). Sebabnya: SKU penjual di Seller Center salah
+# ketik / kosong ("4032" untuk Mave DA-4302), lalu tebakan nama mengukur irisan kata judul yang
+# panjang ("MAVE VEST - Atasan Vest Knit Rompi Kancing …") dengan nama model satu kata ("Mave") —
+# nilainya selalu di bawah ambang, sehingga mesin berkata "belum ada master yang mirip" dan staf
+# membuat model KEMBAR. Aturan sekarang:
+#   * nama model master yang UTUH tertulis di judul = model itu (keluarga model dengan nama sama,
+#     mis. Mave M = DA-4301 & Mave XL = DA-4302, dipilih per ukuran variasi; STANDAR → M, JUMBO → XL);
+#   * warna & ukuran lalu dicocokkan dengan varian MODEL ITU SENDIRI (sama dengan jalur SKU penjual);
+#   * hasilnya tetap USULAN (``source = 'nama'``): tidak pernah ditautkan / dibuat otomatis;
+#   * "Buat master" ditolak bila nama model yang sudah ada tertulis di judul (``create_master_and_map``).
+_UKURAN_SERAH = {'STD': 'M', 'JMB': 'XL'}      # "M / STANDAR", "XL / JUMBO" di listing toko
+
+
+def _digit(s) -> str:
+    return re.sub(r'\D', '', str(s or ''))
+
+
+def keluarga_dari_judul(models: list, product_name: str) -> dict:
+    """Model master yang NAMANYA utuh tertulis di judul produk → ``{name, codes, model_ids}``.
+
+    ``models`` = :func:`_model_pool`. Bila beberapa nama model tertulis, nama dengan kata terbanyak
+    menang, lalu yang paling depan di judul; dua nama sama kuat di posisi sama = ragu → ``{}``.
+    """
+    urut = [t for t in norm(product_name).split() if len(t) > 1]
+    toks = set(urut)
+    fam: dict = {}
+    for m in models or []:
+        mt = {t for t in (m.get('toks') or set()) if len(t) >= 3}
+        if not mt or not mt <= toks:
+            continue
+        f = fam.setdefault(norm(m.get('name')), {'name': m.get('name') or '', 'toks': mt, 'codes': [],
+                                                 'model_ids': [], 'pos': min(urut.index(t) for t in mt)})
+        f['codes'].append(m.get('code') or '')
+        f['model_ids'].append(m.get('id'))
+    if not fam:
+        return {}
+    ranked = sorted(fam.values(), key=lambda f: (-len(f['toks']), f['pos']))
+    best = ranked[0]
+    if len(ranked) > 1 and len(ranked[1]['toks']) == len(best['toks']) and ranked[1]['pos'] == best['pos']:
+        return {}
+    pas = sorted(zip(best['codes'], best['model_ids']))
+    return {'name': best['name'], 'codes': [c for c, _ in pas], 'model_ids': [i for _, i in pas]}
+
+
+def pilih_anggota(kp: dict, codes: list, size: Optional[str]) -> Optional[str]:
+    """Kode model keluarga yang sesuai ukuran variasi (model sering dipecah per ukuran). ``None`` = ragu."""
+    ada = [c for c in codes if str(c).upper() in (kp.get('models') or {})]
+    if not ada:
+        return codes[0] if len(codes) == 1 else None
+    uk = {c: {str(v.get('size_code') or '').upper() for v in kp['models'][str(c).upper()]} for c in ada}
+    want = _UKURAN_SERAH.get(size or '', size or '')
+    if want:
+        hit = [c for c in ada if want in uk[c]]
+        if len(hit) == 1:
+            return hit[0]
+        if hit:
+            return None
+    if len(ada) == 1:
+        return ada[0]
+    semua = [c for c in ada if 'ALLSIZE' in uk[c]]
+    return semua[0] if len(semua) == 1 else None
+
+
+def catatan_sku_penjual(seller_sku: str, code: str) -> str:
+    """Kalimat keadaan SKU penjual dibanding kode model yang ditemukan dari judul."""
+    s, kode = str(seller_sku or '').strip(), _digit(code)
+    if not s:
+        return f'SKU penjual kosong di Seller Center — isi {kode} supaya ke depan tertaut otomatis.'
+    if _digit(s) and sorted(_digit(s)) == sorted(kode) and _digit(s) != kode:
+        return f'SKU penjual {s} kemungkinan salah ketik dari {kode} (angka tertukar) — betulkan di Seller Center.'
+    return f'SKU penjual {s} bukan kode model ini ({kode}) — betulkan di Seller Center.'
+
+
+def _usulan_judul(km: dict, fam: dict, seller_sku: str, parsed: dict) -> dict:
+    """Seperti :func:`_usulan_kode`, tetapi model ditemukan dari NAMA di judul — usulan untuk manusia."""
+    out = _usulan_kode(km, str(seller_sku or '').strip() or '-', parsed)
+    mm = out['model_match']
+    v = km.get('variant')
+    mm.update(source=SUMBER_NAMA, confidence=0.8, match_confidence=0.8 if v else 0.0,
+              family_codes=list(fam.get('codes') or []))
+    sebab = f"nama produk memuat '{fam['name']}' ({km.get('model_code')})"
+    for c in out['candidates']:
+        c['confidence'] = 0.8
+        c['reasons'] = [sebab] + [r for r in c.get('reasons', []) if not r.startswith('SKU penjual')]
+    awal = (f"Model {fam['name']} ({km.get('model_code')}) SUDAH ada di master — ditemukan dari nama produk. "
+            + catatan_sku_penjual(seller_sku, km.get('model_code')) + ' ')
+    if v:
+        out['reason'] = awal + (f"Varian {v.get('sku')} cocok warna & ukurannya — periksa, lalu tautkan.")
+    else:
+        out['reason'] = awal + (f"Tetapi {km.get('alasan')}. Buat variannya di model itu atau tautkan manual — "
+                                'jangan buat master baru.')
+    return out
+
+
+def _usulan_keluarga_ragu(fam: dict, seller_sku: str, parsed: dict) -> dict:
+    """Nama model tertulis di judul, tetapi anggota keluarganya (ukuran) belum bisa dipastikan."""
+    kode = ', '.join(fam['codes'])
+    mm = {'model_id': fam['model_ids'][0], 'model_code': fam['codes'][0], 'model_name': fam['name'],
+          'category': '', 'confidence': 0.8, 'source': SUMBER_NAMA, 'variant_exists': False,
+          'color_confirmed': False, 'size_confirmed': False, 'match_confidence': 0.0,
+          'match_how': '', 'color_text': parsed.get('color') or '', 'size_code': '',
+          'family_codes': list(fam['codes'])}
+    return {'parsed': {'color': parsed['color'], 'size': parsed['size']}, 'candidates': [], 'best': None,
+            'model_match': mm, 'recommended_action': 'create_variant',
+            'reason': (f"Model {fam['name']} ({kode}) SUDAH ada di master — ditemukan dari nama produk, tetapi "
+                       'ukuran di variasi belum jelas untuk memilih kodenya. Tautkan manual ke varian yang benar — '
+                       'jangan buat master baru. ' + catatan_sku_penjual(seller_sku, fam['codes'][0])),
+            'auto_min_confidence': AUTO_MIN_CONFIDENCE}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # Daftar SKU platform yang BELUM tertaut master
 # ══════════════════════════════════════════════════════════════════════════════
 async def list_unmapped(db, *, account_id: str = None, q: str = None,
@@ -627,11 +741,21 @@ async def suggest(db, *, product_name: str = '', variation: str = '',
     ditautkan otomatis.
     """
     parsed = parse_variation(variation)
+    kp = kpool if kpool is not None else await kode_pool(db)
     if str(seller_sku or '').strip():
-        kp = kpool if kpool is not None else await kode_pool(db)
         km = cocok_kode_model(kp, seller_sku, variation, product_name)
         if km['model_code']:
             return _usulan_kode(km, str(seller_sku).strip(), parsed)
+    # 19 Des 2026 — nama model master yang utuh tertulis di judul (SKU penjual salah / kosong)
+    models = models if models is not None else await _model_pool(db)
+    fam = keluarga_dari_judul(models, product_name)
+    if fam:
+        code = pilih_anggota(kp, fam['codes'], parsed['size'])
+        if code:
+            km = cocok_kode_model(kp, code, variation, product_name)
+            if km['model_code']:
+                return _usulan_judul(km, fam, seller_sku, parsed)
+        return _usulan_keluarga_ragu(fam, seller_sku, parsed)
     # Nama dibandingkan dengan token IDENTITAS saja (tanpa warna/ukuran) — atribut
     # sudah punya bobotnya sendiri di `_score`. Variasi TIDAK ikut ke token nama:
     # isinya memang atribut, dan memasukkannya membuat setiap varian ber-ukuran
@@ -1333,12 +1457,16 @@ async def create_master_and_map(db, platform_sku_id: str, *, product_name: str =
                                 category_text: str = None, color_name: str = None,
                                 size_code: str = None, retail_price: float = 0,
                                 hpp: float = 0, user: dict = None,
-                                dry_run: bool = False) -> dict:
+                                dry_run: bool = False, paksa_baru: bool = False) -> dict:
     """Buat master (model → varian → FG → item katalog) dari satu SKU platform,
     lalu petakan SKU itu ke sana. Idempoten: yang sudah ada dipakai ulang.
 
     `dry_run=True` mengembalikan RENCANA-nya tanpa menulis apa pun — pemilik
     melihat nama model, warna, ukuran, dan SKU yang akan lahir sebelum setuju.
+
+    19 Des 2026: model BARU ditolak (409) bila nama model yang sudah ada tertulis utuh di judul
+    produk (mencegah model kembar seperti "Mave Vest" di samping Mave DA-4301/4302) — kecuali
+    ``paksa_baru`` (produknya memang lain walau namanya mirip).
     """
     from core import product_master as pm
     from routes.rahaza_variants import _make_sku
@@ -1387,6 +1515,13 @@ async def create_master_and_map(db, platform_sku_id: str, *, product_name: str =
     if model is None:
         model = await db.rahaza_models.find_one(
             {'name': {'$regex': f'^{re.escape(name)}$', '$options': 'i'}}, {'_id': 0})
+    if model is None and not paksa_baru:
+        fam = keluarga_dari_judul(await _model_pool(db), product_name or name)
+        if fam:
+            return {'ok': False, 'status': 409, 'existing_model': fam,
+                    'message': (f"Model {fam['name']} ({', '.join(fam['codes'])}) sudah ada di master — jangan buat "
+                                "master baru. Pakai \"Buat varian\" di model itu, atau tautkan ke varian yang "
+                                "sudah ada.")}
 
     cat = await pm.resolve_category_by_text(db, category_text or product_name or name,
                                             allow_create=False)
