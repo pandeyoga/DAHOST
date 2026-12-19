@@ -676,7 +676,8 @@ export default function HutangModule({ token, initialStatus, hasPerm }) {
                     <Button variant="link" size="sm" className="h-auto p-0 font-semibold" onClick={() => buka(r)}
                       data-testid={`hutang-buka-${r.key}`}>{r.nomor || '—'}</Button>
                     <div className="flex flex-wrap gap-1">
-                      {r.perkiraan && <StatusBadge status="perkiraan" label="Perkiraan" tone="muted" testId={`hutang-perkiraan-${r.key}`} />}
+                      {/* 14 Des 2026: label Perkiraan hanya selama belum ada setoran lolos QC (sudah ada tagihan = hutang nyata) */}
+                      {r.perkiraan && !(Number(r.setorQc || 0) > 0.5) && <StatusBadge status="perkiraan" label="Perkiraan" tone="muted" testId={`hutang-perkiraan-${r.key}`} />}
                       {r.antarCv && <StatusBadge status="antar-cv" label="Antar CV" tone="info" />}
                       {r.belumDijurnal && <StatusBadge status="belum-dijurnal" label="Belum dijurnal" tone="warning" />}
                       {manualVendor(r) && TERBUKA.has(r.status) && r.tertagih > 0.5 && (
